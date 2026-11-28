@@ -263,7 +263,8 @@ def finish(run):
     """
     contract = roles.resolve(run)
     blocked = Path(contract["blocked"])
-    if blocked.is_file():
+    # Never through a symlink: muster can read what the role cannot, and this text reaches a chat.
+    if blocked.is_file() and not blocked.is_symlink():
         with open(blocked, errors="replace") as note:
             lines = note.read(4096).strip().splitlines()
         if lines:
@@ -271,7 +272,7 @@ def finish(run):
     if contract["done"] == "report":
         missing = []
         for path in map(Path, contract["outputs"]):
-            if not path.is_file() or not path.open(errors="replace").read(4096).strip():
+            if path.is_symlink() or not path.is_file() or not path.open(errors="replace").read(4096).strip():
                 missing.append(path.name)
         if missing:
             return None, f"not written yet: {', '.join(missing)}"

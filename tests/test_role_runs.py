@@ -310,3 +310,21 @@ def test_a_late_stop_after_the_merge_publishes_nothing(board, coder, monkeypatch
     flush_stop(monkeypatch)
     assert coder["steps"].count("publish") == 1 and coder["steps"].count("verify") == 1
     assert not runs.pending(CARD)
+
+
+def test_a_symlinked_blocked_note_is_not_read(board, coder, tmp_path):
+    secret = tmp_path / "token.txt"  # a file the role cannot read; muster could
+    secret.write_text("ghp_not_for_chat\n")
+    (coder["tree"] / "BLOCKED.md").symlink_to(secret)
+    result, why = adhoc.finish(coder["run"])
+    assert "ghp_not_for_chat" not in (why or "")
+
+
+def test_a_symlinked_report_does_not_count(board, coder):
+    run = {**coder["run"], "role": "debugger", "verify": None}
+    scratch = coder["dir"] / "scratch"
+    scratch.mkdir()
+    (scratch / "real.md").write_text("x\n")
+    (scratch / "root-cause.md").symlink_to(scratch / "real.md")
+    (scratch / "repro.sh").write_text("true\n")
+    assert adhoc.finish(run) == (None, "not written yet: root-cause.md")

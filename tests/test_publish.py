@@ -1,6 +1,8 @@
 """publish: muster's own commit, push and pull request for a role run. Each step reads state first."""
 
 import json
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -156,3 +158,46 @@ def test_nothing_to_publish_is_refused_before_any_push(git):
     with pytest.raises(core.LaunchError, match="changed nothing"):
         publish.publish(RUN)
     assert not argvs(git, "push") and not argvs(git, "create")
+
+
+def sh(*argv, cwd):
+    return subprocess.run(argv, cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+def real_tree(tmp_path):
+    """A real clone with a linked worktree, as a role run records it at launch."""
+    clone, tree = tmp_path / "clone", tmp_path / "wt"
+    clone.mkdir()
+    sh("git", "init", "-q", "-b", "main", ".", cwd=clone)
+    (clone / "app.py").write_text("x = 1\n")
+    sh("git", "add", "-A", cwd=clone)
+    sh("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "first", cwd=clone)
+    sh("git", "worktree", "add", "-q", "-b", "feat/x", str(tree), cwd=clone)
+    tree_git_dir = sh("git", "rev-parse", "--absolute-git-dir", cwd=tree).strip()
+    return {**RUN, "clone": str(clone), "worktree": str(tree), "tree_git_dir": tree_git_dir,
+            "git_dir": str(clone / ".git"), "git_pointer": (tree / ".git").read_text()}
+
+
+def test_a_real_nested_repository_is_refused_unstaged_and_runs_nothing(tmp_path):
+    run = real_tree(tmp_path)
+    nest, marker = Path(run["worktree"]) / "nest", tmp_path / "ran"
+    nest.mkdir()
+    sh("git", "init", "-q", ".", cwd=nest)
+    (nest / "f").write_text("f\n")
+    sh("git", "add", "f", cwd=nest)
+    sh("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "n", cwd=nest)
+    sh("git", "config", "core.fsmonitor", f"touch {marker}", cwd=nest)  # would run as muster if git looked inside
+    with pytest.raises(core.LaunchError, match="nested git repository.*nest"):
+        publish.stage(run)
+    assert "160000" not in sh(*publish.git_of(run), "ls-files", "-s", cwd=tmp_path)
+    assert not marker.exists()
+
+
+def test_a_nested_repository_with_no_commit_is_a_refusal_not_a_retry(tmp_path):
+    run = real_tree(tmp_path)
+    nest = Path(run["worktree"]) / "nest"
+    nest.mkdir()
+    sh("git", "init", "-q", ".", cwd=nest)
+    (nest / "f").write_text("f\n")
+    with pytest.raises(core.LaunchError, match="nest"):
+        publish.stage(run)

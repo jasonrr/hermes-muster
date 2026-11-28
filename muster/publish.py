@@ -66,8 +66,14 @@ def stage(run):
     before = json.loads(listed.read_text()) if listed.is_file() else []
     # A quoted name (spaces, non-ASCII) is not parsed: it is simply not excluded.
     skip = [f":(exclude,top,literal){line[3:].rstrip('/')}" for line in before if not line[3:].startswith('"')]
-    core.run([*git, "add", "-A", *(["--", ":/", *skip] if skip else [])], env=repo_only_env())
-    raw = core.run([*git, "diff", "--cached", "--raw", "--no-renames"], env=repo_only_env())
+    try:
+        core.run([*git, "add", "-A", *(["--", ":/", *skip] if skip else [])], env=repo_only_env())
+    except core.CommandError as error:  # a nested repository with no commit: git refuses it, and will again
+        raise core.LaunchError(f"git could not stage the changes: {' '.join(str(error).split())[-300:]}") from None
+    # --ignore-submodules=none: SAFE hides gitlinks from diffs, and this one must see them. A cached diff compares
+    # the index with HEAD only; it starts no git inside the nested repository.
+    raw = core.run([*git, "diff", "--cached", "--raw", "--no-renames", "--ignore-submodules=none"],
+                   env=repo_only_env())
     nested = [line.split("\t", 1)[-1] for line in raw.splitlines() if line.split()[1:2] == ["160000"]]
     if nested:
         core.run([*git, "reset", "-q"], env=repo_only_env())
