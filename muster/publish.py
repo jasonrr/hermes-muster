@@ -58,14 +58,28 @@ def refuse_merged(run):
         raise core.LaunchError("the pull request is merged: nothing more is published from this run")
 
 
+def untracked(listed):
+    """The untracked entries of `git status --porcelain -z`: "?? <path>", unquoted, whatever the name holds."""
+    return [entry for entry in listed.split("\0") if entry.startswith("?? ")]
+
+
+def exclude_untracked(run):
+    """Add what is untracked now to the list stage leaves out. Called after the verify command: what the check
+    wrote (a junit.xml, a coverage report) is never published, by this finish or a replayed one."""
+    path = runs.run_dir(run["card"]) / "untracked.json"
+    before = json.loads(path.read_text()) if path.is_file() else []
+    now = untracked(core.run([*git_of(run), "status", "--porcelain", "-z", "--untracked-files=normal"],
+                             env=repo_only_env()))
+    core.save_json(path, list(dict.fromkeys(before + now)))
+
+
 def stage(run):
     """Stage what the role changed. Paths that were untracked before the agent started stay out (role_prepare's
     list: a .venv, node_modules). A nested repository is refused: git would record it as a submodule."""
     git = git_of(run)
     listed = runs.run_dir(run["card"]) / "untracked.json"
     before = json.loads(listed.read_text()) if listed.is_file() else []
-    # A quoted name (spaces, non-ASCII) is not parsed: it is simply not excluded.
-    skip = [f":(exclude,top,literal){line[3:].rstrip('/')}" for line in before if not line[3:].startswith('"')]
+    skip = [f":(exclude,top,literal){line[3:].rstrip('/')}" for line in before]
     try:
         core.run([*git, "add", "-A", *(["--", ":/", *skip] if skip else [])], env=repo_only_env())
     except core.CommandError as error:  # a nested repository with no commit: git refuses it, and will again

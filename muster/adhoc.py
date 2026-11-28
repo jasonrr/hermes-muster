@@ -233,8 +233,8 @@ def role_prepare(run, path, git_dir):
                                         "locked": [f"{path}/.git"],
                                         "network": list(config.settings["role_prepare_domains"])}, directory, "prepare")
         # What is untracked before the agent starts (a .venv, node_modules) is never published (publish.stage).
-        listed = sandbox.run("git status --porcelain --untracked-files=normal", path, contract, directory, "untracked")
-        core.save_json(directory / "untracked.json", [line for line in listed.splitlines() if line.startswith("?? ")])
+        listed = sandbox.run("git status --porcelain -z --untracked-files=normal", path, contract, directory, "untracked")
+        core.save_json(directory / "untracked.json", publish.untracked(listed))
         (directory / "prepared").write_text(command)
     return contract
 
@@ -286,11 +286,13 @@ def finish(run):
         publish.refuse_merged(run)
         publish.stage(run)  # before the verify command: what the check writes is not published
     except core.LaunchError as error:
-        return None, str(error)
+        return None, said(error)  # it can name a path the role made
     try:
         sandbox.run(run["verify"], run["worktree"], contract, runs.run_dir(run["card"]), "verify")
     except (core.CommandError, OSError) as error:
+        publish.exclude_untracked(run)
         return None, f"the verify command failed: {last_line(error)}"
+    publish.exclude_untracked(run)  # what the check wrote stays out of this commit and any later one
     try:
         publish.publish(run)
     except core.LaunchError as error:  # nothing to publish

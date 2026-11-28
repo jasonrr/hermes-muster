@@ -96,7 +96,7 @@ What the wall does not cover:
   exports. Anything a coder can read can end up in the commit muster pushes. Do not export secrets in the shell
   your terminal host starts.
 - Muster publishes every change that `.gitignore` does not cover, except paths that were untracked before the
-  agent started. A file the agent creates and the repo does not ignore is in the pull request.
+  agent started and what the verify command left untracked. A file the agent creates and the repo does not ignore is in the pull request.
 - A role cannot ask you a question. It writes `BLOCKED.md` (worktree root for a coder, `scratch` for a debugger)
   and stops; you are paged after ten idle minutes with its first line.
 - The verify command must finish within 300 seconds. On a timeout muster stops the runtime; a process the command

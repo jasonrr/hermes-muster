@@ -24,7 +24,7 @@ def srt(monkeypatch):
 
     def fake(command, cwd, contract, directory, name):
         ran.append({"command": command, "cwd": str(cwd), "contract": contract, "name": name})
-        return "?? .venv/\n" if name == "untracked" else ""
+        return "?? .venv/\0" if name == "untracked" else ""
     monkeypatch.setattr(sandbox, "run", fake)
     return ran
 
@@ -177,7 +177,7 @@ def coder(board, run1, srt, monkeypatch, tmp_path):
            "tree_git_dir": "/clone/.git/worktrees/wt", "git_dir": "/clone/.git", "git_pointer": ""}
     core.save_json(run1 / "run.json", run)
     steps = []
-    for name in ("refuse_merged", "stage", "publish"):
+    for name in ("refuse_merged", "stage", "exclude_untracked", "publish"):
         monkeypatch.setattr(publish, name, lambda r, name=name: steps.append(name))
     monkeypatch.setattr(sandbox, "run", lambda command, *rest: steps.append("verify") or "")
     inner = core.run
@@ -203,7 +203,7 @@ def flush_stop(monkeypatch):
 def test_a_passing_verify_stages_first_publishes_then_completes_on_the_pull_request(board, coder, monkeypatch):
     board["prs"] = [PR]
     flush_stop(monkeypatch)
-    assert coder["steps"] == ["refuse_merged", "stage", "verify", "publish"]
+    assert coder["steps"] == ["refuse_merged", "stage", "verify", "exclude_untracked", "publish"]
     assert board["cards"][CARD] == "done"
 
 
@@ -223,6 +223,7 @@ def test_a_failing_verify_publishes_nothing_and_stays_quiet(board, coder, monkey
     monkeypatch.setattr(sandbox, "run", fail)
     flush_stop(monkeypatch)
     assert "publish" not in coder["steps"] and board["cards"][CARD] == "ready"
+    assert coder["steps"][-1] == "exclude_untracked"  # a failed check's output stays out of the next attempt
     assert not runs.pending(CARD)  # delivered: a turn end is not a page
     assert adhoc.finish(coder["run"]) == (None, "the verify command failed: 1 failed, 3 passed")
 

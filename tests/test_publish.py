@@ -83,11 +83,11 @@ def test_stage_adds_everything_when_nothing_was_untracked_at_launch(git):
 
 
 def test_stage_leaves_out_what_was_untracked_before_the_agent_started(git):
-    core.save_json(runs.run_dir("t_r1") / "untracked.json", ["?? .venv/", "?? node_modules/", '?? "odd name"'])
+    core.save_json(runs.run_dir("t_r1") / "untracked.json", ["?? .venv/", "?? node_modules/", "?? odd name"])
     publish.stage(RUN)
     [add] = argvs(git, "add")
     assert add["argv"] == [*GIT, "add", "-A", "--", ":/", ":(exclude,top,literal).venv",
-                           ":(exclude,top,literal)node_modules"]
+                           ":(exclude,top,literal)node_modules", ":(exclude,top,literal)odd name"]
 
 
 def test_stage_refuses_a_nested_repository_and_unstages(git):
@@ -201,3 +201,26 @@ def test_a_nested_repository_with_no_commit_is_a_refusal_not_a_retry(tmp_path):
     (nest / "f").write_text("f\n")
     with pytest.raises(core.LaunchError, match="nest"):
         publish.stage(run)
+
+
+def test_untracked_names_with_spaces_or_accents_stay_out(tmp_path):
+    run = real_tree(tmp_path)
+    tree = Path(run["worktree"])
+    (tree / "my notes.env").write_text("secret\n")
+    (tree / "café.txt").write_text("x\n")
+    listed = sh(*publish.git_of(run), "status", "--porcelain", "-z", "--untracked-files=normal", cwd=tmp_path)
+    core.save_json(runs.run_dir(run["card"]) / "untracked.json", publish.untracked(listed))
+    (tree / "new.py").write_text("y = 2\n")
+    publish.stage(run)
+    assert sh(*publish.git_of(run), "diff", "--cached", "--name-only", "-z", cwd=tmp_path).split("\0") == ["new.py", ""]
+
+
+def test_what_the_verify_command_leaves_untracked_is_never_published(tmp_path):
+    run = real_tree(tmp_path)
+    tree = Path(run["worktree"])
+    (tree / "new.py").write_text("y = 2\n")
+    publish.stage(run)
+    (tree / "junit.xml").write_text("<testsuite/>\n")  # what the check wrote
+    publish.exclude_untracked(run)
+    publish.stage(run)  # a replayed finish
+    assert sh(*publish.git_of(run), "diff", "--cached", "--name-only", cwd=tmp_path).split() == ["new.py"]
