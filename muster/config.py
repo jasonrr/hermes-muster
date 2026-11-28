@@ -31,6 +31,10 @@ DEFAULTS = {
     "notes_dir": "",  # "" → data_dir()/"repos"
     "workflow_prompt_file": "",  # "" → <plugin>/prompts/builder-workflow.md
     "worktrees": "~/.herdr/worktrees",
+    "srt_bin": "srt",  # Anthropic's sandbox-runtime CLI; role runs only (muster.sandbox)
+    "sandbox_reads": [],  # extra paths every role may read (a toolchain under your home); home is unreadable otherwise
+    "role_prepare": [],  # ["owner/name=command"]: run once per worktree, inside the wall, before a role starts
+    "role_prepare_domains": ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org"],  # all role_prepare may reach
     "project_owner": "",  # "" → no GitHub Project move; else with project_number: `gh project view <number> --owner <owner>`
     "project_number": 0,
     "project_status_field": "Status",  # the single-select field set on launch
@@ -154,6 +158,18 @@ def require():
             else None)
         if what:
             raise ConfigError(f"muster: auto_approvers[{i}] {what}")
+    if not isinstance(settings["srt_bin"], str) or not settings["srt_bin"].strip():
+        raise ConfigError("muster: srt_bin must be a command name or path")
+    for key in ("sandbox_reads", "role_prepare", "role_prepare_domains"):
+        if not isinstance(settings[key], list) or not all(isinstance(v, str) and v.strip() for v in settings[key]):
+            raise ConfigError(f"muster: {key} must be a list of non-empty strings")
+    for item in settings["role_prepare"]:
+        slug, eq, command = item.partition("=")
+        if not eq or not SLUG.match(slug) or not command.strip():
+            raise ConfigError(f"muster: role_prepare entry {item!r} is not owner/name=command")
+    for domain in settings["role_prepare_domains"]:
+        if not re.fullmatch(r"[A-Za-z0-9*][A-Za-z0-9.*-]*", domain):
+            raise ConfigError(f"muster: role_prepare_domains entry {domain!r} is not a bare domain")
     wf = workflow_path()
     if not wf.is_file() or not wf.read_text().strip():
         raise ConfigError(f"muster: workflow prompt file missing or empty: {wf}")

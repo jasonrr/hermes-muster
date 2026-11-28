@@ -1,0 +1,83 @@
+"""roles: what each kind of agent may touch. A contract is data; sandbox.py and claude.py turn it into the walls.
+
+Places a contract may name: {worktree} the run's checkout, {git} the clone's git directory (read-only: muster makes
+the commits), {scratch} and {cache} under the run's own directory. Home and muster's own folders are unreadable to
+every role (hidden); `reads` re-opens exactly what is listed, plus the sandbox_reads setting. `locked` is denied for
+writing even inside `writes`. `network` is a list of domains; empty is none.
+"""
+
+from pathlib import Path
+
+from . import config, core, runs
+
+ROLES = {
+    "coder": {
+        "tools": ["Bash", "Read", "Edit", "Write", "Glob", "Grep"],
+        "reads": ["{worktree}", "{git}", "{cache}"],
+        "writes": ["{worktree}", "{cache}"],
+        # The worktree's .git file says where its git directory is. A coder that could replace it would aim
+        # muster's own git at a directory with its own hooks and config (measured 2026-11-28).
+        "locked": ["{worktree}/.git"],
+        "network": [],
+        "outputs": [],
+        "blocked": "{worktree}/BLOCKED.md",
+        "done": "verify",  # the run's --verify command passes inside this same wall
+        "prompt": "role-coder",
+    },
+    "debugger": {
+        "tools": ["Bash", "Read", "Glob", "Grep"],
+        "reads": ["{worktree}", "{git}", "{cache}", "{scratch}"],
+        "writes": ["{scratch}", "{cache}"],
+        "locked": ["{worktree}"],  # denied even to a process whose working directory it is
+        "network": [],
+        "outputs": ["{scratch}/root-cause.md", "{scratch}/repro.sh"],
+        "blocked": "{scratch}/BLOCKED.md",
+        "done": "report",  # every output exists and is not empty
+        "prompt": "role-debugger",
+    },
+}
+
+
+def get(name):
+    if name not in ROLES:
+        raise core.LaunchError(f"role {name!r} is not one of {sorted(ROLES)}")
+    return ROLES[name]
+
+
+def common_git_dir(git_dir):
+    """The clone's git directory, given a checkout's own (a linked worktree's is <common>/worktrees/<name>)."""
+    git_dir = Path(git_dir)
+    return git_dir.parent.parent if git_dir.parent.name == "worktrees" else git_dir
+
+
+def hidden():
+    """What no role may read: the operator's home, muster's data (other runs, the outbox), its settings and the
+    bot's gh login, wherever they live. A run's own cache and scratch are re-opened by its reads."""
+    paths = [Path.home(), config.data_dir(), config.home() if config.standalone else core.hermes_home()]
+    if config.settings["gh_config_dir"]:
+        paths.append(core.gh_config_dir())
+    return list(dict.fromkeys(str(p) for p in paths))
+
+
+def resolve(run):
+    """The run's contract with every place filled in, plus `hidden`: new lists, absolute paths as strings."""
+    role, directory = get(run["role"]), runs.run_dir(run["card"])
+    places = {"worktree": run["worktree"], "git": run["git_dir"],
+              "scratch": str(directory / "scratch"), "cache": str(directory / "cache")}
+
+    def fill(items):
+        return [item.format(**places) for item in items]
+
+    extra = [str(Path(p).expanduser()) for p in config.settings["sandbox_reads"]]
+    return {**role, "tools": list(role["tools"]), "reads": fill(role["reads"]) + extra, "writes": fill(role["writes"]),
+            "locked": fill(role["locked"]), "network": list(role["network"]), "outputs": fill(role["outputs"]),
+            "blocked": role["blocked"].format(**places), "hidden": hidden()}
+
+
+def prepare_command(repo):
+    """The repo's role_prepare command, or None."""
+    for item in config.settings["role_prepare"]:
+        slug, _, command = item.partition("=")
+        if slug.lower() == repo.lower():
+            return command.strip()
+    return None

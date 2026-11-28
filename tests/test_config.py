@@ -246,3 +246,25 @@ def test_require_passes_telegram_topics_with_several_approvers(users):
 
 def test_topics_are_off_by_default():
     assert config.DEFAULTS["notify_topics"] is False
+
+
+@pytest.mark.parametrize("key, value, match", [
+    ("srt_bin", "", "srt_bin"),
+    ("sandbox_reads", "~/x", "sandbox_reads"),
+    ("sandbox_reads", [7], "sandbox_reads"),
+    ("role_prepare", ["no-equals-sign"], "role_prepare"),
+    ("role_prepare", ["not a slug=cmd"], "role_prepare"),
+    ("role_prepare", ["o/a="], "role_prepare"),
+    ("role_prepare_domains", ["https://pypi.org"], "role_prepare_domains"),
+])
+def test_require_rejects_bad_role_settings(key, value, match):
+    config.settings.update(approver_login="me", repos=["o/a"], approver_id=7)
+    config.settings[key] = value
+    with pytest.raises(config.ConfigError, match=match):
+        config.require()
+
+
+def test_role_settings_are_in_the_plugin_schema():
+    text = (Path(__file__).resolve().parent.parent / "plugin.yaml").read_text()
+    for key in ("srt_bin", "sandbox_reads", "role_prepare", "role_prepare_domains"):
+        assert f"\n  {key}: " in text

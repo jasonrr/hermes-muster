@@ -29,6 +29,10 @@ config_schema:
   notes_dir: {type: str, default: "", description: Per-repo production notes; empty = plugin-data/muster/repos}
   workflow_prompt_file: {type: str, default: "", description: Replaces prompts/builder-workflow.md in every brief}
   worktrees: {type: str, default: "~/.herdr/worktrees"}
+  srt_bin: {type: str, default: srt, description: "Anthropic sandbox-runtime CLI used by role runs (muster launch --role)"}
+  sandbox_reads: {type: list, default: [], description: "Extra paths every role may read; the home folder is unreadable otherwise"}
+  role_prepare: {type: list, default: [], description: "owner/name=command, run once per worktree inside the wall before a role starts"}
+  role_prepare_domains: {type: list, default: [pypi.org, files.pythonhosted.org, registry.npmjs.org], description: "The only domains role_prepare may reach"}
   project_owner: {type: str, default: "", description: "Optional GitHub Project (v2) owner; with project_number, its status moves on launch. Empty = off"}
   project_number: {type: int, default: 0, description: "That Project's number (gh project view <number> --owner <owner>); set both or neither"}
   project_status_field: {type: str, default: Status, description: Single-select field set on launch}
