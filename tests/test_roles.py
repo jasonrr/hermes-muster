@@ -70,7 +70,8 @@ def test_resolve_does_not_change_the_contract_in_code():
     assert repr(roles.ROLES) == before
 
 
-@pytest.mark.parametrize("git_dir, want", [("/clone/.git/worktrees/fix-x", "/clone/.git"), ("/clone/.git", "/clone/.git")])
+@pytest.mark.parametrize("git_dir, want", [("/clone/.git/worktrees/fix-x", "/clone/.git"), ("/clone/.git", "/clone/.git"),
+                                           ("/x/worktrees/.git", "/x/worktrees/.git")])
 def test_common_git_dir(git_dir, want):
     assert roles.common_git_dir(git_dir) == Path(want)
 

@@ -47,7 +47,7 @@ def get(name):
 def common_git_dir(git_dir):
     """The clone's git directory, given a checkout's own (a linked worktree's is <common>/worktrees/<name>)."""
     git_dir = Path(git_dir)
-    return git_dir.parent.parent if git_dir.parent.name == "worktrees" else git_dir
+    return git_dir.parent.parent if git_dir.parent.name == "worktrees" and git_dir.name != ".git" else git_dir
 
 
 def hidden():

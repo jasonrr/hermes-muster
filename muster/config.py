@@ -163,6 +163,8 @@ def require():
     for key in ("sandbox_reads", "role_prepare", "role_prepare_domains"):
         if not isinstance(settings[key], list) or not all(isinstance(v, str) and v.strip() for v in settings[key]):
             raise ConfigError(f"muster: {key} must be a list of non-empty strings")
+    if not all(Path(p).expanduser().is_absolute() for p in settings["sandbox_reads"]):
+        raise ConfigError("muster: sandbox_reads entries must be absolute or start with ~")
     for item in settings["role_prepare"]:
         slug, eq, command = item.partition("=")
         if not eq or not SLUG.match(slug) or not command.strip():

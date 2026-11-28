@@ -252,6 +252,7 @@ def test_topics_are_off_by_default():
     ("srt_bin", "", "srt_bin"),
     ("sandbox_reads", "~/x", "sandbox_reads"),
     ("sandbox_reads", [7], "sandbox_reads"),
+    ("sandbox_reads", ["uv-cache"], "sandbox_reads"),
     ("role_prepare", ["no-equals-sign"], "role_prepare"),
     ("role_prepare", ["not a slug=cmd"], "role_prepare"),
     ("role_prepare", ["o/a="], "role_prepare"),
