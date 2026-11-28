@@ -241,3 +241,9 @@
 - Standalone `runs.acked` returning True made `runs.flush` mark a run `closed` the moment its card was done, and the plan used "not closed" as "review pending" → under Hermes `closed` meant "the wake was delivered"; when a backend has no notifier, a delivery flag cannot stand in for "reviewed". Key a review queue on the review artifact (a build request), not on delivery state.
 - A file-per-record store keyed by a CLI argument (`ledger.load(card)`) was a path traversal until review → validate ids against the generator's shape at the one load function, the way `inbox.ID` guards request ids.
 - Three reviewers running pytest at once on one machine starved each other (the hermes-param contract tests never finished for two of them) → tell parallel reviewers to run only the files-scoped tests, and run the slow full suite once in the controller.
+
+## role-contracts (2026-11-28)
+
+- `diff.ignoreSubmodules=all`, set so muster's git starts nothing inside a directory an agent made, also hides staged gitlinks from `git diff --cached --raw` → the nested-repository refusal never fired, and its unit test passed only because it fed a faked `--raw` string. A check that must see gitlinks passes `--ignore-submodules=none` on the command line; test it against a real nested repository.
+- Muster reads files an agent wrote (`BLOCKED.md`, report files) with the operator's reach, which is wider than the agent's → an agent can symlink a file it cannot read and have muster paste its first line into a chat. Never follow a symlink when reading agent-written text that leaves the machine.
+- Run inside a muster pane (`MUSTER_PANE` set), `tests/test_standalone_e2e.py` fails ("a builder pane cannot answer its own request"), and in this Herdr desktop session `tests/test_bridge.py`'s two self-SIGTERM tests hang, on unchanged main too → run the suite with `env -u MUSTER_PANE` and `-k "not sigterm and not pane_answering_as_the_hook"` there, and say so.

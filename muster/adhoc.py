@@ -2,7 +2,7 @@
 session end and a turn end with a finished pull request become verified kanban events that ping the
 human and wake the agent.
 
-  launch --cwd <clone> --branch <type>/<name> --title <t> --brief <file> [--base <branch>] [--model m]
+  launch --cwd <clone> --branch <type>/<name> --title <t> --brief <file> [--base <branch>] [--model m] [--role coder|debugger] [--verify <command>]
       (--base defaults to the repos entry's @base, else origin's default branch, else main)
       the ledger card (key run:<repo>:<branch>), then <data dir>/runs/<card>/run.json, then the
       notify+wake subscription, then launcher.ensure: a trusted herdr worktree, an agent pane (its own
@@ -22,6 +22,10 @@ stays in outbox/ and the next hook or flush tries it again. A delivered event is
 every notify+wake subscription of the card it moved has pinged the human and claimed the wake past
 that card's newest blocked or completed event. The claim is the gateway's, before the wake runs: it
 proves the human was told, not that the agent's turn ran.
+
+A role run (--role) is walled by its contract (muster.roles). Its hooks only save events; the flush runs
+finish(): a coder's verify command inside the wall, then muster's own commit, push and pull request
+(muster.publish); a debugger's two report files. The role itself never holds a login.
 
 Its saved events are delivered by muster.runs, which calls deliver() and reconcile() here.
 """

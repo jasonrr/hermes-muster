@@ -21,7 +21,7 @@ You run few of these by hand. Cron runs `tick`, `cleanup` and `flush`; your Herm
 | Command | Run by | What it does |
 |---|---|---|
 | `hermes muster tick [--dry-run]` | cron, every minute | Starts newly approved issues. `--dry-run` checks the setup and launches nothing. |
-| `hermes muster launch --cwd <dir> --branch <type>/<name> --title "<title>" --brief <file> [--base <branch>] [--model <model>]` | Hermes agent | Starts an [ad-hoc run](#ad-hoc-runs). |
+| `hermes muster launch --cwd <dir> --branch <type>/<name> --title "<title>" --brief <file> [--base <branch>] [--model <model>] [--role coder|debugger] [--verify "<command>"]` | Hermes agent | Starts an [ad-hoc run](#ad-hoc-runs). |
 | `hermes muster open --cwd <dir> --label "<label>"` | Hermes agent | Opens an [analysis workspace](#analysis-workspaces). |
 | `hermes muster recover <card> [--resend] [--adopt]` | you | Retries a failed launch. See [recovery](#recovery). |
 | `hermes muster cleanup [--dry-run]` | cron, every 5 minutes | Removes finished workspaces. `--dry-run` reports what it would do. |
@@ -76,6 +76,38 @@ Your Hermes agent's `muster:dispatch` skill writes your request to a brief file 
   is finished when exactly one open or merged, non-draft pull request goes from the branch into the base,
   its head is the worktree's HEAD, and no tracked file has uncommitted changes. If the builder sits idle
   for 10 minutes without that, a wait card tells you.
+
+#### Roles
+
+`--role coder --verify "<command>"`: the agent can read and write its worktree and nothing else, has no network
+and no GitHub login. When it ends a turn, the next flush (within a minute) stages what it changed, then runs the
+verify command inside the same wall. If it passes, muster commits what was staged, pushes the branch and opens the
+pull request; the card then completes as any run's. If it fails, nothing is published and nothing tells the agent:
+you are paged after ten idle minutes with the last line of the command's output.
+
+`--role debugger`: the agent cannot change the worktree and has no Edit or Write tool. It is finished when
+`root-cause.md` and `repro.sh` exist in the run's `scratch` folder (`<data dir>/runs/<card>/scratch`); the card
+completes with the report's path. No pull request is made. Its worktree and branch stay until you remove them.
+The agent wrote `repro.sh`: read it before you run it.
+
+What the wall does not cover:
+
+- A role can read the disk outside your home folder and muster's own folders, and the variables your terminal
+  exports. Anything a coder can read can end up in the commit muster pushes. Do not export secrets in the shell
+  your terminal host starts.
+- Muster publishes every change that `.gitignore` does not cover, except paths that were untracked before the
+  agent started. A file the agent creates and the repo does not ignore is in the pull request.
+- A role cannot ask you a question. It writes `BLOCKED.md` (worktree root for a coder, `scratch` for a debugger)
+  and stops; you are paged after ten idle minutes with its first line.
+- The verify command must finish within 300 seconds. On a timeout muster stops the runtime; a process the command
+  left behind may keep running inside the wall.
+- Muster commits what was staged before the check. A coder still working while the check runs can make the
+  commit differ from what was checked. Review the pull request.
+- The push uses HTTPS with the bot's `gh` login. A clone whose `origin` is an SSH URL pushes with your own SSH
+  key instead, as a builder's push does. Git LFS is not supported in a role run.
+- Removing a finished run's worktree (cleanup) runs git in it with no extra guard: it relies on the wall having
+  kept the worktree's `.git` file intact.
+- Issue runs (the label) have no roles yet.
 
 ### Analysis workspaces
 
@@ -306,6 +338,7 @@ Every instruction Muster gives an agent or a model is a file in [`prompts/`](../
   `muster:escalation`, `muster:review-standard` and `muster:dispatch`. `design-review-cue.md` and
   `cleanup-warning-cue.md` route a card's wake to the right skill.
 - **Model:** `duplicate-classifier.md`.
+- **Roles:** `role-coder.md` or `role-debugger.md` follows your brief in place of `ad-hoc-run.md`.
 
 `workflow_prompt_file` is the only override; change the others by editing their files.
 [`prompts/README.md`](../prompts/README.md) lists each file's consumer, placeholders and untrusted text.

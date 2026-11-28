@@ -231,6 +231,30 @@ An `@` right after `/` belongs to the path (`node_modules/@scope`); any other `@
 suffix, so give such a path an explicit `@base`. Two clones may not share a directory name, because herdr, Orca and herdr-core
 name worktrees `<worktrees>/<clone dir name>/<branch>`; give one an explicit path.
 
+### Roles
+
+`muster launch --role coder|debugger` starts an agent walled into a contract (`muster/roles.py`). It needs macOS
+and Anthropic's sandbox runtime, pinned:
+
+    npm install -g @anthropic-ai/sandbox-runtime@0.0.83
+
+- `srt_bin` (default `srt`): the runtime's command, if it is not on `PATH`.
+- `sandbox_reads`: extra paths every role may read. A role cannot read your home folder, muster's data folder,
+  its settings or the bot's `gh` login, so list a toolchain that lives under home (for example
+  `~/.local/share/uv`, `~/.nvm`). `/opt/homebrew` and `/usr/local` need no entry.
+- `role_prepare`: `owner/name=command` entries. The command installs the repo's dependencies. It runs once per
+  worktree, inside the wall, before the role starts, and may reach only `role_prepare_domains`. A role has no
+  network, so what it needs must be installed here. Whatever is untracked when it finishes (a `.venv`,
+  `node_modules`) is never published.
+- `role_prepare_domains` (default `pypi.org`, `files.pythonhosted.org`, `registry.npmjs.org`).
+
+The verify command and `role_prepare` run with a clean environment: `HOME` is a folder inside the run, and `PATH`
+is the worktree's `.venv/bin` and `node_modules/.bin`, the folders holding `srt` and `node`, then
+`/opt/homebrew/bin`, `/usr/local/bin` and the system folders. A tool anywhere else is not found.
+
+After changing Claude Code, the runtime or `muster/roles.py`, run the attack test:
+`ROLES_LIVE=1 python -m pytest tests/test_roles_live.py`.
+
 ## Standalone
 
 Muster also runs with no Hermes installed, as the `muster` command. It keeps its settings, ledger and decisions in

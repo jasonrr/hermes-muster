@@ -18,6 +18,14 @@ This page shows how a piece of work moves through muster's code. The [README](..
 6. **Activation handoff.** A merge is not activation. Every merge Muster learns of (the Merge tap in `decisions._merge`, its recovery, and a merge made elsewhere, which `cleanup.resolve` finds) calls `decisions.handoff`: the coordinator's checked handoff for that head, else "activation unknown", on one Activate card per merged head. The card, not the run's final status line, is the current record.
 7. **Resource cleanup.** The `cleanup` cron (`cleanup.cleanup`) closes a finished workspace once its work is merged and its panes have been quiet. It first backs up anything that would be lost.
 
+**Roles.** `launch --role` compiles a contract from `roles.py` into three walls: Claude Code's sandbox settings
+(shell commands), permission rules (Read, Grep, Glob, Edit, Write) and the `--tools` list (`claude.role_settings`,
+`claude.launch_args`). The pane holds no login. Its hooks only save events; the flush runs the finish
+(`adhoc.finish`): stage, then the verify command under `srt` with the same contract (`sandbox.run`), then
+`publish.publish`, which commits, pushes and opens the pull request in muster's own process with hooks off.
+Muster's git on a role worktree names the git directory recorded at launch (`publish.git_of`), never the one the
+worktree's `.git` file points to.
+
 ## Three processes
 
 | Process | What starts it | Entry | Main modules |
@@ -39,6 +47,9 @@ The three processes share no memory. They communicate only through files under `
 | `intake` | The issue route: approval rules, the issue brief, the card, `launch`, `recover_card`, `intake` and `tick`, plus `recover`, which dispatches `hermes muster recover` for every kind of card |
 | `hold` | Duplicate holds: a cheap model judges an automatic approval before it launches |
 | `adhoc` | The ad-hoc route: `launch_run`, `recover`, its `hook --card`, and what its events mean (`deliver`, `reconcile`, `verify`, `complete`) |
+| `roles` | What each role may touch: the contracts (`ROLES`) and one run's filled-in paths (`resolve`) |
+| `sandbox` | One command inside a role's wall, under `srt`: the verify command and `role_prepare` |
+| `publish` | A role run's commit, push and pull request, made by muster: `git_of`, `guard`, `stage`, `publish` |
 | `runs` | Every run's directory `<data dir>/runs/<card>/` and its durable event delivery: `enqueue`, `drain`, gateway acks and `flush` |
 | `events` | The issue route's hooks, wait cards, design proposals and their approval gate, and `replay` for issue-run outbox entries |
 | `bridge` | The pane side of a permission prompt: record it, wait for the human's answer, then print it as the hook's decision |
