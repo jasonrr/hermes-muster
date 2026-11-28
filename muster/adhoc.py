@@ -30,11 +30,12 @@ import contextlib
 import fcntl
 import json
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
 
-from . import bridge, claude, config, core, decisions, events, hosts, launcher, progress, runs
+from . import bridge, claude, config, core, decisions, events, hosts, launcher, progress, roles, runs, sandbox
 
 IDLE_AFTER = 10 * 60
 BRANCH = re.compile(r"(feat|fix|chore|deps)/[a-z0-9][a-z0-9._-]*")
@@ -188,6 +189,56 @@ def footer(run):
                                 ask=config.prompt("ask-the-human", hook=f"{config.muster_cli()} hook --card {run['card']}")) + "\n"
 
 
+def role_env(card):
+    """A role pane's env pairs: no gh login at all (muster publishes), git blind to the unreadable home, caches in
+    the run's own folder."""
+    cache = runs.run_dir(card) / "cache"
+    pairs = [p for p in launcher.pane_env() if not p.startswith(("GH_CONFIG_DIR=", "GH_TOKEN=", "GITHUB_TOKEN="))]
+    return [*pairs, "GH_TOKEN=", "GITHUB_TOKEN=", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+            f"XDG_CACHE_HOME={cache}", f"npm_config_cache={cache / 'npm'}"]
+
+
+def role_prepare(run, path, git_dir):
+    """A role run's files before its agent starts; returns its resolved contract. Safe to repeat.
+
+    Where git lives is recorded on the first call, before the agent has run, and never read from the worktree
+    again: muster's own git commands on this worktree use the record (publish.git_of), not the worktree's .git file.
+    The repo's role_prepare command and the list of what is untracked run once, marked by `prepared`: a later run
+    would execute what the agent wrote, with a network.
+    """
+    directory = runs.run_dir(run["card"])
+    pointer = Path(path) / ".git"
+    run.setdefault("tree_git_dir", str(git_dir))
+    run.setdefault("git_dir", str(roles.common_git_dir(run["tree_git_dir"])))
+    run.setdefault("git_pointer", pointer.read_text() if pointer.is_file() else "")
+    contract = roles.resolve(run)
+    for name in ("cache", "scratch"):
+        (directory / name).mkdir(parents=True, exist_ok=True)
+    if not (directory / "prepared").exists():
+        command = roles.prepare_command(run["repo"]) or ""
+        if command:
+            sandbox.run(command, path, {**contract, "writes": [str(path), str(directory / "cache")],
+                                        "locked": [f"{path}/.git"],
+                                        "network": list(config.settings["role_prepare_domains"])}, directory, "prepare")
+        # What is untracked before the agent starts (a .venv, node_modules) is never published (publish.stage).
+        listed = sandbox.run("git status --porcelain --untracked-files=normal", path, contract, directory, "untracked")
+        core.save_json(directory / "untracked.json", [line for line in listed.splitlines() if line.startswith("?? ")])
+        (directory / "prepared").write_text(command)
+    return contract
+
+
+def role_footer(run, contract):
+    directory = runs.run_dir(run["card"])
+    return "\n" + config.prompt(contract["prompt"], card=run["card"], repo=run["repo"], branch=run["branch"],
+                                base=run["base"], cache=directory / "cache", scratch=directory / "scratch",
+                                verify=run.get("verify") or "") + "\n"
+
+
+def finish(run):
+    """Replaced in the publish task."""
+    return None, "role runs cannot finish yet"
+
+
 def relaunch(run, prepare_text):
     """Every launch step after the card and its subscription, safe to repeat: the run with its pane."""
     card, directory = run["card"], runs.run_dir(run["card"])
@@ -199,9 +250,16 @@ def relaunch(run, prepare_text):
 
     def prepare(rec, git_dir):
         run.update(workspace=rec["workspace"], worktree=rec["path"], pane=rec["pane"])
-        prompt = prepare_text.rstrip() + "\n" + footer(run)
+        hook = [*core.hook_cmd(), "--card", card]
+        if run.get("role"):
+            contract = role_prepare(run, rec["path"], git_dir)
+            prompt = prepare_text.rstrip() + "\n" + role_footer(run, contract)
+            settings = core.adapter().role_settings(hook, contract)
+        else:
+            prompt = prepare_text.rstrip() + "\n" + footer(run)
+            settings = core.adapter().hook_settings(hook)
         (directory / "brief.md").write_text(prompt)  # the audit copy of what the agent was told
-        Path(rec["settings"]).write_text(json.dumps(core.adapter().hook_settings([*core.hook_cmd(), "--card", card]), indent=2))
+        Path(rec["settings"]).write_text(json.dumps(settings, indent=2))
         return prompt
 
     def known(git_dir):
@@ -224,7 +282,7 @@ def relaunch(run, prepare_text):
     return run
 
 
-def launch_run(clone, branch, title, brief, base=None, model=None):
+def launch_run(clone, branch, title, brief, base=None, model=None, role=None, verify=None):
     """Register the run (card, run.json, subscription), then open its pane. Returns run.json's content.
 
     Raises LaunchError. After the card exists, a failed step blocks it, which pings the human and wakes the agent.
@@ -234,6 +292,17 @@ def launch_run(clone, branch, title, brief, base=None, model=None):
         raise core.LaunchError(f"branch {branch!r} is not <feat|fix|chore|deps>/<name>")
     if not title.strip():
         raise core.LaunchError("the title is empty")
+    if role:
+        contract = roles.get(role)  # raises before any card, like a bad branch
+        if contract["done"] == "verify" and not (verify or "").strip():
+            raise core.LaunchError(f"--role {role} needs --verify: the command that must pass before muster publishes")
+        if contract["done"] != "verify" and verify:
+            raise core.LaunchError(f"--role {role} takes no --verify")
+        if not shutil.which(config.settings["srt_bin"]):
+            raise core.LaunchError(f"--role needs the sandbox runtime: {config.settings['srt_bin']} is not on PATH "
+                                   f"(docs/setup.md#roles)")
+    elif verify:
+        raise core.LaunchError("--verify needs --role")
     text = Path(brief).read_text()
     if not text.strip():
         raise core.LaunchError(f"the brief {brief} is empty")
@@ -265,6 +334,9 @@ def launch_run(clone, branch, title, brief, base=None, model=None):
         plan.update(owner=card, settings=str(directory / "settings.json"))
         run = {"card": card, "repo": repo, "clone": str(clone), "branch": branch, "base": base, "title": title,
                "launch": plan}
+        if role:
+            plan.update(tools=list(roles.get(role)["tools"]), env=role_env(card))
+            run.update(role=role, verify=verify)
         core.save_json(directory / "run.json", run)
         (directory / "caller-brief.md").write_text(text)  # what a recover rebuilds the brief from
     step = "subscribe"
@@ -292,7 +364,7 @@ def launch(args):
     config.require()
     try:
         run = launch_run(args.cwd, args.branch, args.title, args.brief, args.base,
-                         args.model)
+                         args.model, getattr(args, "role", None), getattr(args, "verify", None))
     except runs.ERRORS as error:
         print(f"muster launch: {' '.join(str(error).split())}", file=sys.stderr)
         return 1
@@ -341,7 +413,7 @@ def recover(card, resend=False, adopt=False):
                 raise launcher.LaunchFailure("refused", f"{prs[0]} is already open or merged from {run['branch']}; "
                                                     f"nothing to relaunch")
             # The recorded env pairs were fixed at launch; the hermes homes may have moved since.
-            run["launch"]["env"] = launcher.pane_env()
+            run["launch"]["env"] = role_env(card) if run.get("role") else launcher.pane_env()
             if resend:
                 run["launch"]["resend"] = True
             if adopt:
@@ -418,6 +490,8 @@ def hook(args):
                 why = events.unsaved(pin, error)  # an unsaved approval dialog would be one no card tracks
                 runs.log(f"{card} hook {event}: approval request denied: {why}")
                 return events.deny(why)
+        if runs.load(card).get("role"):
+            return 0  # saved, not delivered: the finish runs the verify command, which no 30 s hook can wait for
         runs.drain(card)
     except Exception as error:  # a hook must never crash the agent; the flush retries what was saved
         with contextlib.suppress(Exception):

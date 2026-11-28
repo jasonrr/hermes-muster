@@ -165,7 +165,7 @@ class World:
         name, pane = argv[3], argv[argv.index("--pane") + 1]
         tail = argv[argv.index("--") + 1:]
         # The two-phase protocol: start carries Claude's flags and never a task.
-        assert tail[-2] == "--settings" and tail.count("--permission-mode") == 1
+        assert "--settings" in tail and tail.count("--permission-mode") == 1
         if pane in self.agents:
             fail(argv, "pane_not_available")
         status = {"ready": "idle", "timeout-idle": "idle", "blocked": "blocked", "working": "working"}.get(self.start)

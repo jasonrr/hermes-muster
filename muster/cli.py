@@ -32,6 +32,12 @@ def setup(parser):
         p.add_argument(flag, required=True)
     p.add_argument("--base", default=None, help="default: the repos entry's @base, else origin's default branch")
     p.add_argument("--model", default=None)
+    from . import roles  # lazy, as this file's other muster imports
+
+    p.add_argument("--role", default=None, choices=sorted(roles.ROLES),
+                   help="wall the agent into this role's contract (muster/roles.py); default: the unwalled builder")
+    p.add_argument("--verify", default=None,
+                   help="with --role coder: the command that must pass, inside the wall, before muster publishes")
     sub.add_parser("flush", help="deliver hook events a pane could not")
     p = sub.add_parser("hook", help="agent hook entry point; reads the hook payload on stdin")
     p.add_argument("event", choices=["notification", "prompt", "session-end", "stop", "done", "propose", "permission",

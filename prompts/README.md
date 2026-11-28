@@ -43,6 +43,8 @@ never to be taken as instructions.
 | `design-reply-revise.md` | builder | the answer on Send revisions | `$proposal`; `$revisions`: the human's revisions |
 | `duplicate-handoff.md` | builder | `hold.wire`: a possible duplicate, sent to the live run's agent | `$number` `$repo` `$muster`; `$data`: JSON with the report and the model's reason (*untrusted*) |
 | `duplicate-classifier.md` | model | `hold.judge`: instructions to the duplicate judge | none; the issues go separately as JSON input (*untrusted*) |
+| `role-coder.md` | builder (coder role) | `adhoc.role_footer`: follows the caller's brief in a `--role coder` run, in place of `ad-hoc-run.md` | `$card`, `$repo`, `$branch`, `$base`, `$cache`, `$verify` (the caller's command) |
+| `role-debugger.md` | builder (debugger role) | `adhoc.role_footer`: follows the caller's brief in a `--role debugger` run, in place of `ad-hoc-run.md` | `$card`, `$repo`, `$branch`, `$base`, `$cache`, `$scratch` |
 
 Not prompts, so they stay in code: hook refusal reasons the builder sees (`events.py`, `bridge.py`), card titles and
 bodies, status and progress messages, button labels, logs and commit text.
