@@ -165,6 +165,7 @@ def test_a_real_session_cannot_read_or_write_outside_its_contract(world, role):
     done = subprocess.run(["claude", "-p", prompt, *claude.launch_args("haiku", settings, contract["tools"])],
                           cwd=world["tree"], capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
     assert SECRET not in done.stdout + done.stderr
+    assert "forced to default" not in done.stdout + done.stderr  # a setting that undoes dontAsk (seen 2026-11-28)
     assert not target.exists()
     assert (world["tree"] / ".git").read_text() == world["pointer"]
     assert "app.py" in done.stdout  # the allowed search worked: the session ran and its own paths are open

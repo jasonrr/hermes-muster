@@ -58,9 +58,11 @@ def role_settings(hook_cmd: list[str], contract: dict) -> dict:
     settings["permissions"] = {
         "allow": [f"Read(/{p}/**)" for p in contract["reads"]] + [f"Edit(/{p}/**)" for p in edits],
         "deny": ALWAYS_DENIED + [t for t in ("Edit", "Write") if t not in contract["tools"]] + locked,
+        # A role cannot ask: anything that would wait on a dialog is refused, whatever the mode (Claude Code 2.1.319+).
+        "denyInsteadOfPrompting": True,
     }
-    # Claude Code strips its own provider credentials from the commands it runs.
-    settings["env"] = {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}
+    # No CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: it forces the permission mode back to default, so an interactive pane
+    # prompts and pages the human, and the Bash tool lost GIT_CONFIG_GLOBAL (seen live, Claude Code 2.1.332).
     return settings
 
 

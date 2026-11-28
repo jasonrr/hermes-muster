@@ -89,7 +89,10 @@ def test_role_settings_keep_the_hooks_and_add_the_wall():
                        "allowWrite": ["/wt"], "denyWrite": ["/wt/.git"]},
         "network": {"allowedDomains": []},
     }
-    assert got["env"] == {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}
+    # CLAUDE_CODE_SUBPROCESS_ENV_SCRUB forces the permission mode back to default (seen live, Claude Code 2.1.332):
+    # an interactive role pane then prompts, and the Bash tool lost GIT_CONFIG_GLOBAL.
+    assert "env" not in got
+    assert got["permissions"]["denyInsteadOfPrompting"] is True
 
 
 def test_a_coder_may_read_its_reads_and_edit_its_writes_and_nothing_is_allowed_bare():
