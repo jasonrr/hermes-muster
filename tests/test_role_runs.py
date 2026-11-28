@@ -9,6 +9,7 @@ import pytest
 import muster.adhoc as adhoc
 import muster.config as config
 import muster.core as core
+import muster.publish as publish
 import muster.roles as roles
 import muster.runs as runs
 import muster.sandbox as sandbox
@@ -164,3 +165,148 @@ def test_a_role_runs_stop_hook_saves_the_event_and_delivers_nothing(board, run1,
     assert [p.name.split("-", 1)[1] for p in runs.pending(CARD)] == ["stop.json"]
     made = board["calls"][before:]
     assert not [c for c in made if c[0] in ("git", "gh") or "complete" in c or "block" in c]
+
+
+@pytest.fixture
+def coder(board, run1, srt, monkeypatch, tmp_path):
+    """A launched coder run whose worktree is a real folder. Publish steps are recorded, not run; muster's git on
+    the role worktree (publish.git_of) answers from the board's state, as `git -C` does for a run with no role."""
+    tree = tmp_path / "wt"
+    tree.mkdir()
+    run = {**RUN, "role": "coder", "verify": "pytest -q", "worktree": str(tree),
+           "tree_git_dir": "/clone/.git/worktrees/wt", "git_dir": "/clone/.git", "git_pointer": ""}
+    core.save_json(run1 / "run.json", run)
+    steps = []
+    for name in ("refuse_merged", "stage", "publish"):
+        monkeypatch.setattr(publish, name, lambda r, name=name: steps.append(name))
+    monkeypatch.setattr(sandbox, "run", lambda command, *rest: steps.append("verify") or "")
+    inner = core.run
+
+    def role_git(argv, env=None):
+        if argv[:2] == ["git", "--git-dir"]:
+            assert argv[:len(publish.git_of(run))] == publish.git_of(run), argv
+            if argv[-2:] == ["rev-parse", "HEAD"]:
+                return board["head"] + "\n"
+            if "status" in argv:
+                return board["dirty"]
+            raise AssertionError(argv)
+        return inner(argv)
+    monkeypatch.setattr(core, "run", role_git)
+    return {"run": run, "tree": tree, "steps": steps, "dir": run1}
+
+
+def flush_stop(monkeypatch):
+    fire(monkeypatch, "stop")
+    runs.drain(CARD)
+
+
+def test_a_passing_verify_stages_first_publishes_then_completes_on_the_pull_request(board, coder, monkeypatch):
+    board["prs"] = [PR]
+    flush_stop(monkeypatch)
+    assert coder["steps"] == ["refuse_merged", "stage", "verify", "publish"]
+    assert board["cards"][CARD] == "done"
+
+
+def test_the_verify_command_runs_in_the_worktree_inside_the_coders_own_wall(board, coder, monkeypatch):
+    seen = []
+    monkeypatch.setattr(sandbox, "run", lambda *args: seen.append(args) or "")
+    adhoc.finish(coder["run"])
+    [(command, cwd, contract, directory, name)] = seen
+    assert (command, cwd, name) == ("pytest -q", coder["run"]["worktree"], "verify")
+    assert contract["network"] == [] and contract["locked"] == [coder["run"]["worktree"] + "/.git"]
+    assert directory == coder["dir"]
+
+
+def test_a_failing_verify_publishes_nothing_and_stays_quiet(board, coder, monkeypatch):
+    def fail(*args):
+        raise core.CommandError("srt --settings: exit 1\n1 failed,   3 passed")
+    monkeypatch.setattr(sandbox, "run", fail)
+    flush_stop(monkeypatch)
+    assert "publish" not in coder["steps"] and board["cards"][CARD] == "ready"
+    assert not runs.pending(CARD)  # delivered: a turn end is not a page
+    assert adhoc.finish(coder["run"]) == (None, "the verify command failed: 1 failed, 3 passed")
+
+
+def test_a_blocked_note_stops_the_finish_before_anything_runs(board, coder):
+    (coder["tree"] / "BLOCKED.md").write_text("\nThe brief names\ta table that does not exist.\nMore.\n")
+    assert adhoc.finish(coder["run"]) == (None, "the coder is blocked: The brief names a table that does not exist.")
+    assert coder["steps"] == []
+
+
+def test_a_blocked_note_is_capped_before_it_reaches_a_person(board, coder):
+    (coder["tree"] / "BLOCKED.md").write_text("x" * 5000)
+    result, why = adhoc.finish(coder["run"])
+    assert result is None and len(why) == len("the coder is blocked: ") + 300
+
+
+def test_a_changed_git_pointer_stops_the_finish_before_any_git(board, coder):
+    (coder["tree"] / ".git").write_text("gitdir: /evil\n")
+    before = len(board["calls"])
+    result, why = adhoc.finish(coder["run"])
+    assert result is None and ".git file was changed" in why
+    assert coder["steps"] == [] and len(board["calls"]) == before
+
+
+@pytest.mark.parametrize("step", ["refuse_merged", "stage", "publish"])
+def test_a_refusal_is_reported_and_nothing_later_runs(board, coder, monkeypatch, step):
+    def refuse(run):
+        raise core.LaunchError(f"{step} says no")
+    monkeypatch.setattr(publish, step, refuse)
+    assert adhoc.finish(coder["run"]) == (None, f"{step} says no")
+    assert step not in coder["steps"] and "publish" not in coder["steps"]
+
+
+def test_a_push_that_fails_is_reported_not_retried_every_minute(board, coder, monkeypatch):
+    def down(run):
+        raise core.CommandError("git --git-dir /g: exit 128\nremote: Permission denied")
+    monkeypatch.setattr(publish, "publish", down)
+    flush_stop(monkeypatch)
+    assert not runs.pending(CARD) and board["cards"][CARD] == "ready"
+    assert adhoc.finish(coder["run"]) == (None, "publishing failed: remote: Permission denied")
+
+
+def test_github_not_answering_keeps_the_stop_for_the_next_flush(board, coder, monkeypatch):
+    def down(run):
+        raise core.CommandError("gh pr list: exit 1\nHTTP 502")
+    monkeypatch.setattr(publish, "refuse_merged", down)
+    flush_stop(monkeypatch)
+    assert [p.name.split("-", 1)[1] for p in runs.pending(CARD)] == ["stop.json"]  # unknown is never success
+    assert "verify" not in coder["steps"]  # the cheap check comes first: the verify command is not rerun each minute
+
+
+def test_a_debugger_is_done_when_both_files_exist_and_is_never_published(board, coder, monkeypatch):
+    run = {**coder["run"], "role": "debugger", "verify": None}
+    core.save_json(coder["dir"] / "run.json", run)
+    scratch = coder["dir"] / "scratch"
+    scratch.mkdir()
+    (scratch / "root-cause.md").write_text("The cache key omits the tenant.\n")
+    assert adhoc.finish(run) == (None, "not written yet: repro.sh")
+    (scratch / "repro.sh").write_text("  \n")
+    assert adhoc.finish(run) == (None, "not written yet: repro.sh")  # empty does not count
+    (scratch / "repro.sh").write_text("pytest tests/test_cache.py::test_tenant\n")
+    flush_stop(monkeypatch)
+    assert board["cards"][CARD] == "done"
+    [complete] = calls(board, "complete")
+    assert complete[7] == (f"Root cause written: {scratch / 'root-cause.md'} "
+                           f"(the agent wrote repro.sh: read it before you run it)")
+    assert coder["steps"] == []
+
+
+def test_a_late_stop_after_done_republishes_a_coders_revision(board, coder, monkeypatch):
+    board["prs"] = [PR]
+    flush_stop(monkeypatch)
+    flush_stop(monkeypatch)  # the ledger is done now
+    assert coder["steps"].count("publish") == 2
+    assert len(calls(board, "complete")) == 1
+
+
+def test_a_late_stop_after_the_merge_publishes_nothing(board, coder, monkeypatch):
+    board["prs"] = [PR]
+    flush_stop(monkeypatch)
+
+    def merged(run):
+        raise core.LaunchError("the pull request is merged: nothing more is published from this run")
+    monkeypatch.setattr(publish, "refuse_merged", merged)
+    flush_stop(monkeypatch)
+    assert coder["steps"].count("publish") == 1 and coder["steps"].count("verify") == 1
+    assert not runs.pending(CARD)

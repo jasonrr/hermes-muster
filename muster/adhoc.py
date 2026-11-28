@@ -35,7 +35,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import bridge, claude, config, core, decisions, events, hosts, launcher, progress, roles, runs, sandbox
+from . import bridge, claude, config, core, decisions, events, hosts, launcher, progress, publish, roles, runs, sandbox
 
 IDLE_AFTER = 10 * 60
 BRANCH = re.compile(r"(feat|fix|chore|deps)/[a-z0-9][a-z0-9._-]*")
@@ -48,8 +48,10 @@ def verify(run):
     Raises CommandError when git or gh cannot answer: unknown is never success.
     """
     tree = run["worktree"]
-    head = core.run(["git", "-C", tree, "rev-parse", "HEAD"]).strip()
-    dirty = core.run(["git", "-C", tree, "status", "--porcelain", "--untracked-files=no"]).strip()
+    # A role worktree is asked through the git directory recorded at launch, never through its own .git file.
+    git = publish.git_of(run) if run.get("role") else ["git", "-C", tree]
+    head = core.run([*git, "rev-parse", "HEAD"]).strip()
+    dirty = core.run([*git, "status", "--porcelain", "--untracked-files=no"]).strip()
     prs = [pr for pr in json.loads(core.run(
         ["gh", "pr", "list", "-R", run["repo"], "--head", run["branch"], "--state", "all",
          "--json", "url,state,headRefOid,baseRefName,isDraft"])) if pr["state"] in ("OPEN", "MERGED")]
@@ -116,16 +118,22 @@ def deliver(run, entry):
         card = runs.wait_card(directory)
         # A wait muster pages itself has no subscription, so no notifier event to ack.
         return card if card and json.loads(core.kanban("notify-list", card, "--json")) else None
+    role = run.get("role")
     if ledger == "done":
+        if role:
+            # A coder's revision after a send-back is published the same way, then re-reviewed as any run's.
+            result, why = finish(run)
+            if not result or "report" in result:
+                return card
         # A late hook, or a redelivery after a kill: its completion still needs its ack. After a delivered
         # send-back a verified revision is a new review card, and that card is the one to ack.
         review, why = decisions.rereview(card, run)
         if why:
             runs.log(f"{card} {event}: no re-review yet: {why}")  # a Stop with a dirty tree is normal mid-work
         return review or card
-    pr, why = verify(run)
+    pr, why = finish(run) if role else verify(run)
     if pr:
-        return complete(run, pr)
+        return complete_report(run, pr) if "report" in pr else complete(run, pr)
     if event == "stop":
         return None  # a turn end is not success, and not a wait: the flush pages if it stays idle
     if event == "idle":
@@ -234,9 +242,68 @@ def role_footer(run, contract):
                                 verify=run.get("verify") or "") + "\n"
 
 
+def said(text, limit=300):
+    """Agent-written text on its way to a person: one line, whitespace collapsed, capped."""
+    return " ".join(str(text).split())[:limit]
+
+
+def last_line(error):
+    return said((str(error).strip().splitlines() or ["no output"])[-1])
+
+
 def finish(run):
-    """Replaced in the publish task."""
-    return None, "role runs cannot finish yet"
+    """A role run's end check: (result, None) once its contract's `done` holds, else (None, why).
+
+    report: every output exists and is not empty; result is {"report": <the first output>}.
+    verify: stage what the role changed, run the run's verify command inside the role's own wall, then publish
+    (commit, push, pull request) and check the pull request as any run's (verify).
+
+    What will not fix itself is a why (the event is delivered, the idle page tells the human). Only git or gh not
+    answering before the verify command raises, as verify does: unknown is never success, and the flush retries.
+    """
+    contract = roles.resolve(run)
+    blocked = Path(contract["blocked"])
+    if blocked.is_file():
+        with open(blocked, errors="replace") as note:
+            lines = note.read(4096).strip().splitlines()
+        if lines:
+            return None, f"the {run['role']} is blocked: {said(lines[0])}"
+    if contract["done"] == "report":
+        missing = []
+        for path in map(Path, contract["outputs"]):
+            if not path.is_file() or not path.open(errors="replace").read(4096).strip():
+                missing.append(path.name)
+        if missing:
+            return None, f"not written yet: {', '.join(missing)}"
+        return {"report": contract["outputs"][0]}, None
+    try:
+        publish.guard(run)  # before any git command of muster's own runs on this worktree
+        publish.refuse_merged(run)
+        publish.stage(run)  # before the verify command: what the check writes is not published
+    except core.LaunchError as error:
+        return None, str(error)
+    try:
+        sandbox.run(run["verify"], run["worktree"], contract, runs.run_dir(run["card"]), "verify")
+    except (core.CommandError, OSError) as error:
+        return None, f"the verify command failed: {last_line(error)}"
+    try:
+        publish.publish(run)
+    except core.LaunchError as error:  # nothing to publish
+        return None, str(error)
+    except core.CommandError as error:  # a refused push will be refused again in a minute: tell the human instead
+        return None, f"publishing failed: {last_line(error)}"
+    return verify(run)
+
+
+def complete_report(run, result):
+    """A run that ends in a report, not a pull request: the card completes with the report's path, and pings."""
+    card = run["card"]
+    if events.status(card) != "done":
+        core.kanban("complete", card, "--summary", f"Root cause written: {result['report']} "
+                                                   f"(the agent wrote repro.sh: read it before you run it)")
+        events.expect(card, "done", "complete")
+    events.close_wait(runs.run_dir(card), "complete")
+    return card
 
 
 def relaunch(run, prepare_text):
