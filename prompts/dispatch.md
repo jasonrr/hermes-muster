@@ -25,6 +25,21 @@ Only when the human asks for coding work in a terminal pane.
    ```
 
    Optional: `--base <branch>` (default `main`), `--model <model>` (default: the `agent_model` setting).
+
+   **Roles.** Only when the human asks for one. Without `--role` the run is the usual builder. A role run is walled in
+   by the operating system: no network and no GitHub login, and it cannot ask the human anything. If it is stuck,
+   it writes `BLOCKED.md` and stops; the human is paged after ten idle minutes. A role launch fails before any card
+   when the sandbox runtime (`srt`) is missing.
+
+   - `--role debugger`: the human wants a root cause, not a fix. The agent cannot change the worktree. The card
+     completes with the path of `root-cause.md`; `repro.sh` sits next to it in the run's `scratch` folder. There is
+     no pull request. Tell the human the agent wrote `repro.sh`, so it must be read before anyone runs it. The
+     worktree and branch stay until the human removes them.
+   - `--role coder --verify "<command>"`: the human wants code from a walled agent. The verify command is required
+     and must finish within 300 s. Use the command the human gave, or the one the repo documents for its tests;
+     if neither exists, ask the human. Never make one up. When the agent stops, muster runs the command inside the
+     same wall. If it passes, muster commits, pushes and opens the pull request itself. If it fails, nothing is
+     published and the human is paged.
 3. Exit 0 prints the run as JSON; tell the human the `card` id and the pane. Exit 1 prints why on stderr.
    If it names a failed step, the card is blocked; tell the human the step and the details (a failed
    subscribe pings no one, so your message is their only notice). The retry is theirs:
