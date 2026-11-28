@@ -118,3 +118,11 @@ def test_role_launch_args_wall_the_session_off_from_user_settings_and_mcp():
     assert claude.launch_args("opus", Path("/w/s.json"), ["Bash", "Read"]) == [
         "--model", "opus", "--permission-mode", "dontAsk", "--settings", "/w/s.json",
         "--setting-sources", "", "--strict-mcp-config", "--tools", "Bash,Read"]
+
+
+def test_a_role_with_write_but_not_edit_writes_only_where_it_may():
+    # The debugger: a shell write can be refused by Claude Code's command check in dontAsk (seen live), so its
+    # report goes through the Write tool. A bare "Edit" deny would cover Write too, so none is added.
+    permissions = claude.role_settings(["h"], {**DEBUGGER, "tools": ["Bash", "Read", "Write", "Glob", "Grep"]})["permissions"]
+    assert permissions["allow"] == ["Read(//wt/**)", "Read(//s/**)", "Edit(//s/**)"]
+    assert permissions["deny"] == ["WebFetch", "WebSearch", "Agent", "NotebookEdit", "Edit(//wt)", "Edit(//wt/**)"]

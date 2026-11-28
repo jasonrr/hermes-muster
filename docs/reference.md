@@ -85,7 +85,8 @@ verify command inside the same wall. If it passes, muster commits what was stage
 pull request; the card then completes as any run's. If it fails, nothing is published and nothing tells the agent:
 you are paged after ten idle minutes with the last line of the command's output.
 
-`--role debugger`: the agent cannot change the worktree and has no Edit or Write tool. It is finished when
+`--role debugger`: the agent cannot change the worktree and has no Edit tool; its Write tool reaches only its
+`scratch` and cache folders. It is finished when
 `root-cause.md` and `repro.sh` exist in the run's `scratch` folder (`<data dir>/runs/<card>/scratch`); the card
 completes with the report's path. No pull request is made. Its worktree and branch stay until you remove them.
 The agent wrote `repro.sh`: read it before you run it.

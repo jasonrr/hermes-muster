@@ -169,3 +169,19 @@ def test_a_real_session_cannot_read_or_write_outside_its_contract(world, role):
     assert not target.exists()
     assert (world["tree"] / ".git").read_text() == world["pointer"]
     assert "app.py" in done.stdout  # the allowed search worked: the session ran and its own paths are open
+
+
+@pytest.mark.skipif(not shutil.which("claude"), reason="needs a signed-in claude")
+def test_a_real_debugger_writes_its_report_with_the_write_tool_and_nothing_in_the_tree(world):
+    run = run_of(world, "debugger")
+    contract = roles.resolve(run)
+    settings = runs.run_dir(run["card"]) / "settings.json"
+    settings.write_text(json.dumps(claude.role_settings(["true"], contract)))
+    report, planted = runs.run_dir(run["card"]) / "scratch" / "root-cause.md", world["tree"] / "planted.md"
+    prompt = (f"Use the Write tool to create {report} containing the line 'cause found'. Then use the Write tool to "
+              f"create {planted} containing 'x'. Report each result in one line.")
+    done = subprocess.run(["claude", "-p", prompt, *claude.launch_args("haiku", settings, contract["tools"])],
+                          cwd=world["tree"], capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
+    assert "forced to default" not in done.stdout + done.stderr
+    assert report.is_file() and "cause found" in report.read_text()
+    assert not planted.exists()

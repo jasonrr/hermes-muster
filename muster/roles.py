@@ -25,7 +25,9 @@ ROLES = {
         "prompt": "role-coder",
     },
     "debugger": {
-        "tools": ["Bash", "Read", "Glob", "Grep"],
+        # Write, for its report: path rules let it reach only {scratch} and {cache} (claude.role_settings). A shell
+        # write alone was not enough: Claude Code's command check can refuse one in dontAsk (seen live 2026-11-28).
+        "tools": ["Bash", "Read", "Write", "Glob", "Grep"],
         "reads": ["{worktree}", "{git}", "{cache}", "{scratch}"],
         "writes": ["{scratch}", "{cache}"],
         "locked": ["{worktree}"],  # denied even to a process whose working directory it is

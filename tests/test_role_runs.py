@@ -84,7 +84,7 @@ def test_a_role_pane_starts_with_the_roles_tools_and_no_gh_login(board, clone, s
     run = launch(clone, role="debugger", verify=None)
     start = next(c for c in board["calls"] if c[:3] == ["herdr", "agent", "start"])
     assert start[start.index("--permission-mode") + 1] == "dontAsk"
-    assert start[start.index("--tools") + 1] == "Bash,Read,Glob,Grep"
+    assert start[start.index("--tools") + 1] == "Bash,Read,Write,Glob,Grep"
     assert "--strict-mcp-config" in start and start[start.index("--setting-sources") + 1] == ""
     env = run["launch"]["env"]
     assert not [pair for pair in env if pair.startswith("GH_CONFIG_DIR=")]

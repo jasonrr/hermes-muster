@@ -51,13 +51,16 @@ def role_settings(hook_cmd: list[str], contract: dict) -> dict:
                        "allowWrite": list(contract["writes"]), "denyWrite": list(contract["locked"])},
         "network": {"allowedDomains": list(contract["network"])},
     }
-    edits = contract["writes"] if "Edit" in contract["tools"] else []
+    writing = bool({"Edit", "Write"} & set(contract["tools"]))
+    edits = contract["writes"] if writing else []
     # A locked path is denied to the Edit and Write tools too (an Edit rule covers both): the sandbox's denyWrite
     # stops shell commands only. Deny wins over allow.
     locked = [rule for p in contract["locked"] for rule in (f"Edit(/{p})", f"Edit(/{p}/**)")]
     settings["permissions"] = {
         "allow": [f"Read(/{p}/**)" for p in contract["reads"]] + [f"Edit(/{p}/**)" for p in edits],
-        "deny": ALWAYS_DENIED + [t for t in ("Edit", "Write") if t not in contract["tools"]] + locked,
+        # A role with neither file tool has both denied outright. One with either gets no bare deny: an Edit rule
+        # covers Write too, and --tools already removes the tool it lacks.
+        "deny": ALWAYS_DENIED + ([] if writing else ["Edit", "Write"]) + locked,
         # A role cannot ask: anything that would wait on a dialog is refused, whatever the mode (Claude Code 2.1.319+).
         "denyInsteadOfPrompting": True,
     }

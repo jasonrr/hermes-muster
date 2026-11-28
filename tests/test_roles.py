@@ -54,7 +54,7 @@ def test_a_debugger_cannot_write_the_worktree_and_has_no_edit_tool():
     scratch = str(runs.run_dir("t_r1") / "scratch")
     assert got["locked"] == ["/wt"]
     assert "/wt" not in got["writes"] and scratch in got["writes"]
-    assert not {"Edit", "Write"} & set(got["tools"])
+    assert "Edit" not in got["tools"] and "Write" in got["tools"]  # Write reaches scratch only (claude.role_settings)
     assert got["outputs"] == [f"{scratch}/root-cause.md", f"{scratch}/repro.sh"]
     assert got["blocked"] == f"{scratch}/BLOCKED.md"
 
