@@ -32,8 +32,45 @@ def hook_settings(hook_cmd: list[str]) -> dict:
     }}
 
 
-def launch_args(model: str, settings_path: Path) -> list[str]:
-    return ["--model", model, "--permission-mode", "auto", "--settings", str(settings_path)]
+ALWAYS_DENIED = ["WebFetch", "WebSearch", "Agent", "NotebookEdit"]
+
+
+def role_settings(hook_cmd: list[str], contract: dict) -> dict:
+    """hook_settings plus a role's wall (roles.resolve). Three layers, because each covers what the others miss:
+    the sandbox walls shell commands; the permission rules wall Read, Grep, Glob, Edit and Write, which the sandbox
+    does not see; --tools (launch_args) removes every tool the role does not have.
+
+    Only path rules are allowed. A bare "Grep" or "Glob" in allow lets them read any file on disk (measured
+    2026-11-28); Read(<path>) rules already cover both inside the path. A rule's absolute path is written
+    `/` + path, hence the two slashes.
+    """
+    settings = hook_settings(hook_cmd)
+    settings["sandbox"] = {
+        "enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False, "autoAllowBashIfSandboxed": True,
+        "filesystem": {"denyRead": list(contract["hidden"]), "allowRead": list(contract["reads"]),
+                       "allowWrite": list(contract["writes"]), "denyWrite": list(contract["locked"])},
+        "network": {"allowedDomains": list(contract["network"])},
+    }
+    edits = contract["writes"] if "Edit" in contract["tools"] else []
+    # A locked path is denied to the Edit and Write tools too (an Edit rule covers both): the sandbox's denyWrite
+    # stops shell commands only. Deny wins over allow.
+    locked = [rule for p in contract["locked"] for rule in (f"Edit(/{p})", f"Edit(/{p}/**)")]
+    settings["permissions"] = {
+        "allow": [f"Read(/{p}/**)" for p in contract["reads"]] + [f"Edit(/{p}/**)" for p in edits],
+        "deny": ALWAYS_DENIED + [t for t in ("Edit", "Write") if t not in contract["tools"]] + locked,
+    }
+    # Claude Code strips its own provider credentials from the commands it runs.
+    settings["env"] = {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}
+    return settings
+
+
+def launch_args(model: str, settings_path: Path, tools: list[str] | None = None) -> list[str]:
+    """tools: a role's tool list. Then nothing asks (dontAsk refuses what no rule allows), no user or project
+    settings load (they could widen the wall) and no MCP server starts (they run outside the sandbox)."""
+    if tools is None:
+        return ["--model", model, "--permission-mode", "auto", "--settings", str(settings_path)]
+    return ["--model", model, "--permission-mode", "dontAsk", "--settings", str(settings_path),
+            "--setting-sources", "", "--strict-mcp-config", "--tools", ",".join(tools)]
 
 
 def is_ours(agent: dict, name: str, cwd: Path) -> bool:

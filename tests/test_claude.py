@@ -72,3 +72,46 @@ def test_get_adapter():
     assert claude.get_adapter("claude") is claude
     with pytest.raises(config.ConfigError, match="codex"):
         claude.get_adapter("codex")
+
+
+CODER = {"tools": ["Bash", "Read", "Edit", "Write", "Glob", "Grep"], "reads": ["/wt", "/clone/.git"],
+         "writes": ["/wt"], "locked": ["/wt/.git"], "network": [], "hidden": ["/Users/me", "/data"]}
+DEBUGGER = {"tools": ["Bash", "Read", "Glob", "Grep"], "reads": ["/wt", "/s"], "writes": ["/s"],
+            "locked": ["/wt"], "network": [], "hidden": ["/Users/me", "/data"]}
+
+
+def test_role_settings_keep_the_hooks_and_add_the_wall():
+    got = claude.role_settings(["muster", "hook", "--card", "t1"], CODER)
+    assert got["hooks"] == claude.hook_settings(["muster", "hook", "--card", "t1"])["hooks"]
+    assert got["sandbox"] == {
+        "enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False, "autoAllowBashIfSandboxed": True,
+        "filesystem": {"denyRead": ["/Users/me", "/data"], "allowRead": ["/wt", "/clone/.git"],
+                       "allowWrite": ["/wt"], "denyWrite": ["/wt/.git"]},
+        "network": {"allowedDomains": []},
+    }
+    assert got["env"] == {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}
+
+
+def test_a_coder_may_read_its_reads_and_edit_its_writes_and_nothing_is_allowed_bare():
+    allow = claude.role_settings(["h"], CODER)["permissions"]["allow"]
+    assert allow == ["Read(//wt/**)", "Read(//clone/.git/**)", "Edit(//wt/**)"]
+    assert not {"Glob", "Grep", "Read", "Edit", "Write", "Bash"} & set(allow)  # bare Grep reads the whole disk
+
+
+def test_a_role_without_edit_gets_no_edit_rule_and_edit_is_denied():
+    permissions = claude.role_settings(["h"], DEBUGGER)["permissions"]
+    assert permissions["allow"] == ["Read(//wt/**)", "Read(//s/**)"]
+    assert permissions["deny"] == ["WebFetch", "WebSearch", "Agent", "NotebookEdit", "Edit", "Write",
+                                   "Edit(//wt)", "Edit(//wt/**)"]
+
+
+def test_the_edit_tool_is_denied_on_what_the_contract_locks():
+    # The sandbox's denyWrite covers shell commands only; Edit and Write follow permission rules, and deny wins.
+    assert claude.role_settings(["h"], CODER)["permissions"]["deny"] == [
+        "WebFetch", "WebSearch", "Agent", "NotebookEdit", "Edit(//wt/.git)", "Edit(//wt/.git/**)"]
+
+
+def test_role_launch_args_wall_the_session_off_from_user_settings_and_mcp():
+    assert claude.launch_args("opus", Path("/w/s.json"), ["Bash", "Read"]) == [
+        "--model", "opus", "--permission-mode", "dontAsk", "--settings", "/w/s.json",
+        "--setting-sources", "", "--strict-mcp-config", "--tools", "Bash,Read"]
