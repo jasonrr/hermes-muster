@@ -49,10 +49,10 @@ def test_a_plan_with_a_task_without_verify_is_refused_before_any_card(board, clo
 
 
 @pytest.mark.parametrize("given, words", [
-    ({"brief": "b", "plan": "p"}, "give --brief or --plan, not both"),
+    ({"brief": "b", "plan": "p"}, "give one of --brief, --plan or --design"),
     ({"plan": "p", "role": "coder"}, "--plan takes no --role, --verify or --model: the plan names them"),
     ({"plan": "p", "verify": "x"}, "--plan takes no --role, --verify or --model: the plan names them"),
-    ({}, "--brief or --plan is required"),
+    ({}, "give one of --brief, --plan or --design"),
 ])
 def test_launch_refuses_a_wrong_mix_of_brief_and_plan(given, words, capsys):
     assert adhoc.launch(args(**given)) == 1

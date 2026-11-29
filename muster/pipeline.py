@@ -18,12 +18,23 @@ from . import adhoc, core, decisions, events, hosts, launcher, progress, publish
 MODELS = ("haiku", "sonnet", "opus")
 MAX_ROUNDS = 3
 TASK_STEPS = ("coder", "review")
+PLAN_STEPS = ("plan", "plan-review")
 BRANCH_STEPS = ("branch-review", "branch-fix", "branch-rereview")
 QUESTION_HEADER = "Pipeline"
 CHOICES = ["Retry", "Skip", "Stop the pipeline"]
 OUTCOMES = {"skip": "Skipped", "stop": "Stopped", "retry": "Retrying", "note": "Retrying with your note"}
 FINDINGS_MAX = 64 * 1024  # bytes of a findings file muster will read
 FINDINGS_KEPT = 50  # findings kept from one file
+PLAN_MAX = 256 * 1024  # bytes of a plan file muster will read
+PLAN_LENSES = [
+    ["ambiguity", "You are an implementer with no other context. List every place you would have to guess: a missing "
+                  "file path, an undefined interface, a placeholder step, a decision the plan assumes you know, a "
+                  "Verify command that cannot run as written. p1 = a task that cannot be built without guessing."],
+    ["adversary", "This plan is confident and may be confidently wrong. For each task, name every documented rule of "
+                  "the repo it touches and trace one concrete failure (state or input, then the wrong behavior) through "
+                  "the plan's own code, read as shipped code. Check each task against the design: a requirement of the "
+                  "design no task builds is a finding. p1 = a task that, built as written, breaks a rule or ships a bug."],
+]
 DEFAULT_LENSES = [["correctness", "attack logic, edge cases, restart and race paths; p1 = wrong behavior a real run hits."],
                   ["invariants", "the repo's documented rules (AGENTS.md, CLAUDE.md); p1 = a broken rule."]]
 
@@ -109,21 +120,40 @@ def lenses(text):
     return found[:3] or [list(lens) for lens in DEFAULT_LENSES]
 
 
-def read_findings(path):
-    """(findings, None), or (None, why). Never reads through a symlink."""
+def _read_file(path, cap, what):
+    """(bytes, None), or (None, why) for anything but a regular file of at most cap bytes. Never reads through a
+    symlink."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # a FIFO must not block the flush
     except OSError:
-        return None, "no findings file was written"
+        return None, f"no {what} file was written"
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
-            return None, "no findings file was written"
-        if info.st_size > FINDINGS_MAX:
-            return None, "the findings file is over 64 KB"
-        raw = os.read(fd, FINDINGS_MAX)
+            return None, f"no {what} file was written"
+        if info.st_size > cap:
+            return None, f"the {what} file is over {cap // 1024} KB"
+        return os.read(fd, cap), None
     finally:
         os.close(fd)
+
+
+def read_plan(path):
+    """(text, None), or (None, why). Never reads through a symlink."""
+    raw, why = _read_file(path, PLAN_MAX, "plan")
+    if why:
+        return None, why
+    try:
+        return raw.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return None, "the plan file is not text"
+
+
+def read_findings(path):
+    """(findings, None), or (None, why). Never reads through a symlink."""
+    raw, why = _read_file(path, FINDINGS_MAX, "findings")
+    if why:
+        return None, why
     bad = (None, "the findings file is not in the asked shape")
     try:
         data = json.loads(raw)
@@ -157,12 +187,28 @@ def quoted(findings):
     return "\n".join(f"> {_line(f)}" for f in findings)
 
 
+def _must_fix(what, feedback):
+    return (f"\n\n## What must be fixed before this {what} is done\n\nMuster's check or a reviewer reported the "
+            "following. " + DATA_NOTE + "\n\n" + feedback) if feedback else ""
+
+
 def coder_brief(task, feedback=None, note=None):
-    out = task["text"]
-    if feedback:
-        out += ("\n\n## What must be fixed before this task is done\n\nMuster's check or a reviewer reported the "
-                "following. " + DATA_NOTE + "\n\n" + feedback)
-    return out + (_NOTE + note if note else "")
+    return task["text"] + _must_fix("task", feedback) + (_NOTE + note if note else "")
+
+
+def planner_brief(name, feedback=None, note=None):
+    return (f"Write the implementation plan for the approved design `docs/decisions/{name}` to `docs/plans/{name}`. "
+            "Build every requirement the design states; cut none." + _must_fix("plan", feedback)
+            + (_NOTE + note if note else ""))
+
+
+def plan_review_brief(lens, name, out, lens_text, note=None):
+    text = (f"Review the plan `docs/plans/{name}` against its design `docs/decisions/{name}` and the code it cites, "
+            f"through one lens, {lens[0]}: {lens[1]}\n\nWrite your findings to `{out}`. A finding's `where` is "
+            f"`docs/plans/{name}:<line>`.")
+    if lens[0] == "adversary":
+        text += f"\n\n## The repo's rules\n\n{lens_text}"
+    return text + (_NOTE + note if note else "")
 
 
 def reviewer_brief(task, base, out, lens_text, note=None):
@@ -179,8 +225,8 @@ def checklist(tasks):
     head = ("Built by a muster pipeline: each task was written by a walled coder, checked and committed by muster, "
             "and reviewed by a walled reviewer.")
     lines = []
-    for t in tasks:
-        title = " ".join(t["title"].split())[:120]
+    for t in tasks:  # a title an agent wrote: a code span, so it neither mentions a person nor links anywhere
+        title = "`" + " ".join(t["title"].replace("`", "").split())[:120] + "`"
         if t["state"] == "done":
             lines.append(f"- [x] Task {t['n']}: {title}")
         elif t["state"] == "skipped":
@@ -207,11 +253,12 @@ def save(card, state):
     core.save_json(path(card), state)
 
 
-def new_state(tasks):
+def new_state(tasks, design=None):
+    """design: the design's file name, for a run whose planner writes the plan (tasks is then [])."""
     return {"tasks": [{**t, "state": "pending", "rounds": 0, "base": None, "p3": []} for t in tasks],
-            "at": 0, "step": "coder", "sessions": [], "seq": 0, "feedback": None, "note": None, "request": None,
-            "why": None, "decision": None, "idle_since": None, "rereview_base": None, "lenses": [],
-            "branch_skipped": False, "pr": None}
+            "at": 0, "step": "plan" if design else "coder", "sessions": [], "seq": 0, "feedback": None, "note": None,
+            "request": None, "why": None, "decision": None, "idle_since": None, "rereview_base": None, "lenses": [],
+            "branch_skipped": False, "pr": None, "design": design, "plan_rounds": 0, "plan_skipped": False}
 
 
 def start_session(run, state, role, model, brief, out=None, label="run"):
@@ -244,6 +291,8 @@ def ensure_sessions(run, state):
     def prepare(rec, git_dir):
         run.update(workspace=rec["workspace"], worktree=rec["path"], pane=rec["pane"])
         adhoc.role_prepare(run, rec["path"], git_dir)  # records where git lives, runs the repo's prepare, once
+        if state.get("design"):  # after role_prepare's untracked list, so the first commit carries the design
+            place_design(run, rec["path"], state["design"])
         role_run = {**run, "role": rec["role"]}
         contract = roles.resolve(role_run)
         prompt = rec["brief"].rstrip() + "\n" + adhoc.role_footer(role_run, contract)
@@ -267,6 +316,20 @@ def ensure_sessions(run, state):
                      "host": rec.get("host") or "herdr"}))
             except runs.ERRORS as error:
                 runs.log(f"{card} launch: links comment failed: {error}")
+
+
+def place_design(run, worktree, name):
+    """The design in the worktree, where the planner reads it, and the folder the plan goes in. Muster writes here
+    in its own process: never through a link out of the worktree."""
+    worktree = Path(worktree)
+    decided, plans = worktree / "docs" / "decisions", worktree / "docs" / "plans"
+    if not all(p.resolve().is_relative_to(worktree.resolve()) for p in (decided, plans)):
+        raise core.LaunchError("docs/decisions or docs/plans leaves the worktree")
+    decided.mkdir(parents=True, exist_ok=True)
+    plans.mkdir(parents=True, exist_ok=True)
+    target = decided / name
+    if not (target.exists() or target.is_symlink()):
+        target.write_text((runs.run_dir(run["card"]) / "design.md").read_text())
 
 
 def close_sessions(run, state):
@@ -315,9 +378,20 @@ def begin(run, state):
                           branch_brief(lens, run["base"], str(out), state["note"]), out=str(out),
                           label=f"branch-{lens[0]}")
         return
+    if step == "plan-review":  # side by side, as the branch reviewers; sessions[i] reviews through PLAN_LENSES[i]
+        for lens in PLAN_LENSES[len(state["sessions"]):]:
+            out = directory / "scratch" / f"findings-plan-{lens[0]}.json"
+            out.unlink(missing_ok=True)
+            start_session(run, state, "reviewer", roles.reviewer_model(run["repo"]),
+                          plan_review_brief(lens, state["design"], str(out), lens_text(run), state["note"]),
+                          out=str(out), label=f"plan-{lens[0]}")
+        return
     if state["sessions"]:
         return
-    if step == "coder":
+    if step == "plan":
+        start_session(run, state, "planner", "opus", planner_brief(state["design"], state["feedback"], state["note"]),
+                      label="planner")
+    elif step == "coder":
         task = state["tasks"][state["at"]]
         start_session(run, state, "coder", task["model"], coder_brief(task, state["feedback"], state["note"]),
                       label=f"t{task['n']}-coder")
@@ -388,8 +462,8 @@ def advance(run):
         if state["step"] == "conclude" and skipped(state):
             return conclude_step(run, state)  # no session to wait for
         try:
-            lacking = state["step"] == "branch-review" and len(state["sessions"]) < len(state["lenses"])
-            if not state["sessions"] or lacking:
+            wanted = {"branch-review": len(state["lenses"]), "plan-review": len(PLAN_LENSES)}.get(state["step"], 1)
+            if not state["sessions"] or len(state["sessions"]) < wanted:
                 return begin(run, state)
             ensure_sessions(run, state)
         except runs.ERRORS as error:
@@ -429,6 +503,96 @@ def turn_ended(run, state):
 
 def contract(run, role):
     return roles.resolve({**run, "role": role})
+
+
+def plan_path(run, state):
+    return Path(run["worktree"]) / "docs" / "plans" / state["design"]
+
+
+def checked_plan(run, state):
+    """(text, tasks, None), or (None, None, why): the plan file as muster reads it, parsed."""
+    text, why = read_plan(plan_path(run, state))
+    if why:
+        return None, None, why
+    try:
+        return text, parse(text), None
+    except core.LaunchError as error:
+        return None, None, adhoc.said(error)
+
+
+def plan_step(run, state):
+    if (reason := adhoc.blocked_reason(contract(run, "planner"))) is not None:
+        return stop(run, state, f"the planner is blocked: {reason}")
+    _, _, why = checked_plan(run, state)
+    if why:
+        return plan_fix(run, state, "> " + why)
+    state["feedback"] = state["note"] = None  # a later Retry reads a set feedback as "the round limit was hit"
+    goto(run, state, "plan-review")
+
+
+def plan_review_step(run, state):
+    if (reason := adhoc.blocked_reason(contract(run, "reviewer"))) is not None:
+        return stop(run, state, f"the reviewer is blocked: {reason}")
+    found, why = lens_findings(PLAN_LENSES, state["sessions"])
+    if why:
+        return stop(run, state, why)
+    if blocking(found):
+        return plan_fix(run, state, quoted(blocking(found)))
+    accept_plan(run, state, found)
+
+
+def plan_fix(run, state, feedback):
+    state["plan_rounds"] = state.get("plan_rounds", 0) + 1
+    state["feedback"] = feedback
+    save(run["card"], state)
+    if state["plan_rounds"] > MAX_ROUNDS:
+        stop(run, state, f"the plan is still failing after {MAX_ROUNDS} fix rounds")
+    else:
+        goto(run, state, "plan")  # the last round's plan file is still there for the new planner to edit
+
+
+def accept_plan(run, state, found):
+    """Commit the plan with its design, then build its tasks. Safe to repeat: each outside step reads first, and the
+    tasks land in the same save as the coder step, so a plan step never has tasks."""
+    card, name, git = run["card"], state["design"], publish.git_of(run)
+    text, tasks, why = checked_plan(run, state)  # again: this is what gets committed
+    if why:
+        return plan_fix(run, state, "> " + why)
+    try:
+        publish.guard(run)
+        publish.refuse_merged(run)
+    except core.LaunchError as error:
+        return stop(run, state, adhoc.said(error))
+    try:
+        publish.stage(run)
+    except core.LaunchError as error:  # a nested repository under docs/plans: the planner's to remove
+        return plan_fix(run, state, "> " + adhoc.said(error))
+    # The wall lets the planner write anything under docs/plans: this keeps a planted file out of the branch.
+    staged = core.run([*git, "diff", "--cached", "--name-only", "-z"], env=publish.repo_only_env()).split("\0")
+    other = [adhoc.said(p, 200) for p in staged if p and p not in (f"docs/plans/{name}", f"docs/decisions/{name}")]
+    if other:
+        core.run([*git, "reset", "-q"], env=publish.repo_only_env())
+        return plan_fix(run, state, "> You changed " + ", ".join(other[:5])
+                        + f". Only docs/plans/{name} may change: remove the rest.")
+    tasks = new_state(tasks)["tasks"]
+    try:
+        publish.publish(run, message=f"plan: {name.removesuffix('.md')}"[:72], draft=True, pr_body=checklist(tasks))
+    except (core.LaunchError, core.CommandError) as error:
+        return stop(run, state, f"publishing failed: {adhoc.last_line(error)}")
+    state["pr"] = publish.pr_url(run)
+    if p3s := [f for f in found if f["severity"] == "p3"]:
+        try:
+            publish.comment(run, comment("Plan review: notes, not fixed", p3s), "plan-review")
+        except core.LaunchError as error:
+            return stop(run, state, adhoc.said(error))
+        except core.CommandError as error:  # the next flush repeats the accept
+            runs.log(f"{card} pipeline: plan review notes not posted yet: {error}")
+            return
+    run["verify"] = tasks[0]["verify"]  # first: a crash after it leaves a planning run whose unused verify is right
+    core.save_json(runs.run_dir(card) / "run.json", run)
+    (runs.run_dir(card) / "plan.md").write_text(text)
+    state.update(tasks=tasks, at=0, feedback=None, note=None)
+    goto(run, state, "coder")
 
 
 def coder_step(run, state):
@@ -502,12 +666,9 @@ def tick(run, state, task):
 def branch_review_step(run, state):
     if (reason := adhoc.blocked_reason(contract(run, "reviewer"))) is not None:
         return stop(run, state, f"the reviewer is blocked: {reason}")
-    found = []
-    for (name, _), rec in zip(state["lenses"], state["sessions"]):
-        some, why = read_findings(rec["out"])
-        if why:
-            return stop(run, state, f"the {name} reviewer left no usable findings: {why}")
-        found += [{**f, "summary": f"[{name}] {f['summary']}"} for f in some]
+    found, why = lens_findings(state["lenses"], state["sessions"])
+    if why:
+        return stop(run, state, why)
     try:
         publish.comment(run, comment("Branch review", found), "branch-review")
     except core.LaunchError as error:  # a pull request closed by hand: the human decides
@@ -517,6 +678,17 @@ def branch_review_step(run, state):
         return goto(run, state, "conclude")
     state["feedback"], state["note"] = quoted(p1s), None
     goto(run, state, "branch-fix")
+
+
+def lens_findings(lenses, sessions):
+    """(every session's findings in lens order, each summary prefixed with its lens, None), or (None, why)."""
+    found = []
+    for (name, _), rec in zip(lenses, sessions):
+        some, why = read_findings(rec["out"])
+        if why:
+            return None, f"the {name} reviewer left no usable findings: {why}"
+        found += [{**f, "summary": f"[{name}] {f['summary']}"} for f in some]
+    return found, None
 
 
 def branch_fix_step(run, state):
@@ -569,6 +741,7 @@ def skipped(state):
     """What was skipped, in words ("task 1", "tasks 1, 3 and the branch review"), or ""."""
     nums = [str(t["n"]) for t in state["tasks"] if t["state"] == "skipped"]
     words = [("task " if len(nums) == 1 else "tasks ") + ", ".join(nums)] if nums else []
+    words += ["the plan review"] if state.get("plan_skipped") else []
     return " and ".join(words + (["the branch review"] if state["branch_skipped"] else []))
 
 
@@ -593,7 +766,8 @@ def conclude_step(run, state):
     save(card, state)
 
 
-STEPS = {"coder": coder_step, "review": review_step, "branch-review": branch_review_step,
+STEPS = {"plan": plan_step, "plan-review": plan_review_step, "coder": coder_step, "review": review_step,
+         "branch-review": branch_review_step,
          "branch-fix": branch_fix_step, "branch-rereview": branch_rereview_step, "conclude": conclude_step}
 
 
@@ -651,6 +825,8 @@ def finish_tasks(run, state):
 
 
 def where(state):
+    if state["step"] in PLAN_STEPS:
+        return "the plan"
     if state["step"] in TASK_STEPS and state["at"] < len(state["tasks"]):
         task = state["tasks"][state["at"]]
         return f"task {task['n']} ({task['title']})"
@@ -741,6 +917,13 @@ def act(run, state):
 
 
 def skip(run, state):
+    if state["step"] in PLAN_STEPS:  # never publish.discard here: it would drop the plan file
+        if state["step"] == "plan":
+            return halt(run, state)  # no plan to go on with
+        state["plan_skipped"] = True  # the human accepts the plan as written
+        save(run["card"], state)
+        answered(run, state)  # first: a replayed decision would skip task 1, and a stop would re-page the old request
+        return accept_plan(run, state, [])
     branch = state["step"] not in TASK_STEPS
     if not branch or state["step"] == "branch-fix":
         try:
@@ -782,11 +965,14 @@ def retry(run, state):
     decision = state["decision"]
     state["note"] = None if kind(decision) == "retry" else adhoc.said(decision, 2000)
     step = state["step"]
-    if step == "review" and state["feedback"]:  # the round limit hit from the review: the findings need a coder
-        step = "coder"
+    if step in ("review", "plan-review") and state["feedback"]:  # the round limit hit from a review: a writer fixes
+        step = "coder" if step == "review" else "plan"
     if step == "coder":
         task = state["tasks"][state["at"]]
         task["rounds"] = min(task["rounds"], MAX_ROUNDS)  # one more round
+    elif step == "plan":
+        state["plan_rounds"] = min(state.get("plan_rounds", 0), MAX_ROUNDS)
+    if step in ("coder", "plan"):
         state["feedback"] = state["feedback"] or "> " + adhoc.said(state["why"] or "")  # why the last attempt stopped
     answered(run, state)
     goto(run, state, step)

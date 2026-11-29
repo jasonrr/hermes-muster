@@ -33,6 +33,8 @@ def setup(parser):
     p.add_argument("--brief", default=None)
     p.add_argument("--plan", default=None,
                    help="run a forge-format plan file as a pipeline: a walled coder and reviewer per task (muster/pipeline.py)")
+    p.add_argument("--design", default=None,
+                   help="write the plan from this approved design with a walled planner, then run it (muster/pipeline.py)")
     p.add_argument("--base", default=None, help="default: the repos entry's @base, else origin's default branch")
     p.add_argument("--model", default=None)
     from . import roles  # lazy, as this file's other muster imports

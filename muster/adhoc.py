@@ -3,6 +3,7 @@ session end and a turn end with a finished pull request become verified kanban e
 human and wake the agent.
 
   launch --cwd <clone> --branch <type>/<name> --title <t> --brief <file> [--base <branch>] [--model m] [--role coder|debugger] [--verify <command>]
+      [--plan <file> | --design <file>]   a pipeline run instead of a brief (muster.pipeline)
       (--base defaults to the repos entry's @base, else origin's default branch, else main)
       the ledger card (key run:<repo>:<branch>), then <data dir>/runs/<card>/run.json, then the
       notify+wake subscription, then launcher.ensure: a trusted herdr worktree, an agent pane (its own
@@ -45,6 +46,7 @@ from . import bridge, claude, config, core, decisions, events, hosts, launcher, 
 IDLE_AFTER = 10 * 60
 BRANCH = re.compile(r"(feat|fix|chore|deps)/[a-z0-9][a-z0-9._-]*")
 ORIGIN = re.compile(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
+DESIGN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.md")
 
 
 def verify(run):
@@ -374,10 +376,11 @@ def relaunch(run, prepare_text):
     return run
 
 
-def launch_run(clone, branch, title, brief, base=None, model=None, role=None, verify=None, plan=None):
+def launch_run(clone, branch, title, brief, base=None, model=None, role=None, verify=None, plan=None, design=None):
     """Register the run (card, run.json, subscription), then open its pane. Returns run.json's content.
 
     plan: a plan file run as a pipeline (muster.pipeline) instead of a brief: a walled coder, the plan's first task.
+    design: an approved design a walled planner turns into the plan first; then as plan.
     Raises LaunchError. After the card exists, a failed step blocks it, which pings the human and wakes the agent.
     """
     from . import pipeline  # lazy: pipeline imports adhoc at module level
@@ -395,6 +398,9 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
         plan_text = (clone / Path(plan).expanduser()).read_text()
         tasks = pipeline.parse(plan_text)  # a refused plan creates nothing
         role, verify, model = "coder", tasks[0]["verify"], tasks[0]["model"]
+    elif design:
+        design_name, design_text = read_design(clone, design)
+        tasks, role, verify, model = [], "coder", "true", "opus"  # verify: unused until the plan names one
     if role:
         contract = roles.get(role)  # raises before any card, like a bad branch
         if contract["done"] == "verify" and not (verify or "").strip():
@@ -406,7 +412,8 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
                                    f"(docs/setup.md#roles)")
     elif verify:
         raise core.LaunchError("--verify needs --role")
-    text = pipeline.coder_brief(tasks[0]) if plan else Path(brief).read_text()
+    text = (pipeline.coder_brief(tasks[0]) if plan else pipeline.planner_brief(design_name) if design
+            else Path(brief).read_text())
     if not text.strip():
         raise core.LaunchError(f"the brief {brief} is empty")
     origin = core.run(["git", "-C", str(clone), "remote", "get-url", "origin"]).strip()
@@ -416,6 +423,14 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
     repo = match.group(1)
     configured = next((b for slug, (_, _, b) in config.repos().items() if slug.lower() == repo.lower()), None)
     base, why = launcher.base_of(clone, base or configured)
+    if design:  # the worktree is cut from the base: the planner would read the base's copy
+        try:
+            published = core.run(["git", "-C", str(clone), "show", f"origin/{base}:docs/decisions/{design_name}"])
+        except core.CommandError:
+            published = None  # not on the base yet: muster's first commit carries it
+        if published is not None and published != design_text:
+            raise core.LaunchError(f"docs/decisions/{design_name} on origin/{base} differs from the file given: "
+                                   f"push the approved version first")
     # Every input is checked before the card: the plan refuses a bad branch or agent name.
     name = launcher.agent_name("run", f"{repo.split('/', 1)[1]}-{branch.split('/', 1)[1]}")  # one branch, two repos
     rec = launcher.plan(None, repo, clone, branch, base, title[:40], name,
@@ -440,10 +455,13 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
         if role:
             rec.update(tools=list(roles.get(role)["tools"]), env=role_env(card))
             run.update(role=role, verify=verify)
-        if plan:  # before run.json, the commit point: a pipeline run never exists without its state
+        if plan or design:  # before run.json, the commit point: a pipeline run never exists without its state
             run["pipeline"] = True
-            pipeline.save(card, pipeline.new_state(tasks))
-            (directory / "plan.md").write_text(plan_text)  # audit copy
+            pipeline.save(card, pipeline.new_state(tasks, design=design_name if design else None))
+            if plan:
+                (directory / "plan.md").write_text(plan_text)  # audit copy
+            else:
+                (directory / "design.md").write_text(design_text)  # what pipeline.place_design writes to the worktree
         core.save_json(directory / "run.json", run)
         (directory / "caller-brief.md").write_text(text)  # what a recover rebuilds the brief from
     step = "subscribe"
@@ -452,7 +470,7 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
             launcher.topic(card, repo, title, branch=branch)  # never raises; the subscription names the topic
             core.subscribe(card, card)
             step = "launch"
-            if plan:
+            if plan or design:
                 pipeline.begin(run, pipeline.load(card))
                 run = runs.load(card)
             else:
@@ -470,12 +488,30 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
     return run
 
 
+def read_design(clone, design):
+    """(file name, text) of a design file, or LaunchError: checked before any card."""
+    from . import pipeline  # lazy: pipeline imports adhoc at module level
+
+    source = clone / Path(design).expanduser()
+    if not DESIGN_NAME.fullmatch(source.name):
+        raise core.LaunchError("the design's file name must be plain and end in .md")
+    try:
+        text = source.read_text()
+    except (OSError, UnicodeDecodeError) as error:
+        raise core.LaunchError(f"the design {design} cannot be read: {error}") from None
+    if not text.strip():
+        raise core.LaunchError(f"the design {design} is empty")
+    if len(text.encode()) > pipeline.PLAN_MAX:
+        raise core.LaunchError(f"the design {design} is over 256 KB")
+    return source.name, text
+
+
 def launch(args):
-    plan = getattr(args, "plan", None)
-    why = ("give --brief or --plan, not both" if args.brief and plan
-           else "--brief or --plan is required" if not (args.brief or plan)
-           else "--plan takes no --role, --verify or --model: the plan names them"
-           if plan and (getattr(args, "role", None) or getattr(args, "verify", None) or args.model) else None)
+    plan, design = getattr(args, "plan", None), getattr(args, "design", None)
+    given = "--plan" if plan else "--design" if design else None
+    why = ("give one of --brief, --plan or --design" if len([x for x in (args.brief, plan, design) if x]) != 1
+           else f"{given} takes no --role, --verify or --model: the plan names them"
+           if given and (getattr(args, "role", None) or getattr(args, "verify", None) or args.model) else None)
     if why:
         print(f"muster launch: {why}", file=sys.stderr)
         return 1
@@ -483,7 +519,7 @@ def launch(args):
     config.require()
     try:
         run = launch_run(args.cwd, args.branch, args.title, args.brief, args.base,
-                         args.model, getattr(args, "role", None), getattr(args, "verify", None), plan)
+                         args.model, getattr(args, "role", None), getattr(args, "verify", None), plan, design)
     except runs.ERRORS as error:
         print(f"muster launch: {' '.join(str(error).split())}", file=sys.stderr)
         return 1

@@ -44,16 +44,12 @@ Write part two.
 PR = "https://github.com/o/r/pull/1"
 
 
-@pytest.fixture
-def pipe(board, clone, srt, tmp_path, monkeypatch):
-    """A launched two-task pipeline run, with muster's git and gh steps recorded instead of run."""
+def fakes(board, srt, monkeypatch):
+    """Muster's git and gh steps recorded instead of run; installed before a launch, whose card the caller adds."""
     monkeypatch.setattr(pipeline, "lens_text", lambda run: "- correctness: attack logic")
     monkeypatch.setattr(events, "muster_pages", lambda directory, link, bridged: False)  # no Hermes gateway here
-    plan = tmp_path / "plan.md"
-    plan.write_text(PLAN)
-    card = adhoc.launch_run(clone["path"], "fix/x", "Build it", None, plan=str(plan))["card"]
-    p = {"card": card, "board": board, "world": board["world"], "calls": [], "commits": [], "bodies": [],
-         "comments": [], "waits": [], "head": "base0", "fail": None, "discard": None, "ran": srt}
+    p = {"board": board, "world": board["world"], "calls": [], "commits": [], "bodies": [], "comments": [],
+         "waits": [], "head": "base0", "fail": None, "discard": None, "ran": srt}
 
     def rec(name, result=None):
         def fake(run, *a, **kw):
@@ -95,6 +91,16 @@ def pipe(board, clone, srt, tmp_path, monkeypatch):
     return p
 
 
+@pytest.fixture
+def pipe(board, clone, srt, tmp_path, monkeypatch):
+    """A launched two-task pipeline run, with muster's git and gh steps recorded instead of run."""
+    p = fakes(board, srt, monkeypatch)
+    plan = tmp_path / "plan.md"
+    plan.write_text(PLAN)
+    p["card"] = adhoc.launch_run(clone["path"], "fix/x", "Build it", None, plan=str(plan))["card"]
+    return p
+
+
 def state(p):
     return pipeline.load(p["card"])
 
@@ -133,8 +139,12 @@ def requests(p):
 
 
 def findings(p, *severities):
-    out = state(p)["sessions"][0]["out"]
-    Path(out).write_text(json.dumps({"findings": [
+    findings_of(p, 0, *severities)
+
+
+def findings_of(p, i, *severities):
+    """Session i's findings file."""
+    Path(state(p)["sessions"][i]["out"]).write_text(json.dumps({"findings": [
         {"severity": s, "verdict": "real", "where": f"a.py:{i}", "summary": f"finding {s}", "scenario": "it breaks"}
         for i, s in enumerate(severities)]}))
 
@@ -227,7 +237,7 @@ def test_a_p3_only_review_ticks_the_task_and_starts_the_next(pipe):
     findings(pipe, "p3")
     settle(pipe)
     advance(pipe)
-    assert "- [x] Task 1: Do part one" in pipe["bodies"][-1] and "- [ ] Task 2" in pipe["bodies"][-1]
+    assert "- [x] Task 1: `Do part one`" in pipe["bodies"][-1] and "- [ ] Task 2" in pipe["bodies"][-1]
     assert [m for m, _ in pipe["comments"]] == ["task-1-p3"]
     assert pipe["comments"][0][1].startswith("Task 1: notes from the review, not fixed")
     s = state(pipe)
