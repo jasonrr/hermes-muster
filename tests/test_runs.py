@@ -1092,3 +1092,112 @@ def test_a_merged_pr_is_not_called_ready_for_review(board, run1, monkeypatch):
     board["prs"] = [PR | {"state": "MERGED"}]
     fire(monkeypatch, "stop", hook_event_name="Stop")
     assert board["cards"][CARD] == "done" and not (progress.activity(CARD) / "review").exists()
+
+
+# host_block (#96): the host shows a block no hook reported, as a logged-out agent runs no hooks
+
+AUTH = {"app": "claude-code", "state": "blocked", "kind": "auth", "msg": "Login reached its time limit · Please run /login"}
+
+
+@pytest.fixture
+def issue_run(board, monkeypatch, tmp_path):
+    """An issue run on herdr-core whose terminal shows board["hc"] as its status; its links file in a git dir."""
+    git_dir, worktree = tmp_path / "gitdir", tmp_path / "wt220"
+    git_dir.mkdir()
+    worktree.mkdir()
+    link = {"card": "t_220", "repo": "o/r", "issue": 220, "title": "T", "pane": "muster-r-220", "workspace": str(worktree),
+            "worktree": str(worktree), "branch": "muster/220", "base": "main", "host": "herdr-core"}
+    (git_dir / core.CARD_FILE).write_text(json.dumps(link))
+    record = core.intake_dir() / "t_220" / "launch.json"
+    core.save_json(record, {"card": "t_220", "repo": "o/r", "issue": 220, "launch": {
+        "pane": "muster-r-220", "path": str(worktree), "host": "herdr-core", "name": "muster-r-220"}})
+    board["cards"]["t_220"] = "ready"
+    board["hc"] = AUTH
+    inner = core.run
+
+    def run(argv):
+        if argv[:2] == ["hc", "get"]:
+            board["calls"].append(argv)
+            return json.dumps({"address": "t1", "name": "muster-r-220", "state": "live", "status": board["hc"],
+                               "status_ms": 5, "labels": {}, "foreground": {"argv": ["claude"], "cwd": str(worktree)}})
+        if argv[:1] == ["git"] and argv[-1] == "--absolute-git-dir":
+            return f"{git_dir}\n"
+        return inner(argv)
+    monkeypatch.setattr(core, "run", run)
+    return {"git_dir": git_dir, "record": record}
+
+
+def test_a_logged_out_issue_run_is_blocked_with_the_hosts_reason_in_one_flush_and_unblocked_after(board, issue_run):
+    runs.flush()
+    assert board["cards"] == {"t_220": "ready", "t_wait1": "blocked"}
+    assert block_text(board, "t_wait1") == "The agent is blocked: auth: Login reached its time limit · Please run /login."
+    assert json.loads(issue_run["record"].read_text())["host_blocked"] is True
+    runs.flush()
+    assert board["blocks"] == {"t_wait1": 1}  # still blocked: reported once
+    board["hc"] = {"app": "claude-code", "state": "working"}
+    runs.flush()
+    assert board["cards"] == {"t_220": "ready", "t_wait1": "archived"}
+    assert json.loads(issue_run["record"].read_text())["host_blocked"] is False
+    assert not (issue_run["git_dir"] / core.WAIT_KIND).exists()
+
+
+def test_a_block_a_hook_reported_is_not_reported_twice_nor_closed_by_the_host_check(board, issue_run):
+    (issue_run["git_dir"] / core.WAIT_KIND).write_text("t_wait9")
+    board["cards"]["t_wait9"] = "blocked"
+    runs.flush()
+    board["hc"] = {"app": "claude-code", "state": "idle"}
+    runs.flush()
+    assert calls(board, "create") == [] and calls(board, "archive") == [] and board["cards"]["t_wait9"] == "blocked"
+
+
+@pytest.mark.parametrize("why", ["retired", "ledger-done", "worktree-gone"])
+def test_the_host_check_skips_an_issue_run_that_is_not_live(board, issue_run, why):
+    if why == "retired":
+        core.save_json(issue_run["record"], json.loads(issue_run["record"].read_text()) | {"retired": {"reason": "x"}})
+    elif why == "ledger-done":
+        board["cards"]["t_220"] = "done"
+    else:
+        (issue_run["git_dir"].parent / "wt220").rmdir()
+    runs.flush()
+    assert calls(board, "create") == [] and not [c for c in board["calls"] if c[:1] == ["hc"]]
+
+
+def test_an_adhoc_runs_host_block_closes_its_own_wait_when_the_agent_leaves_blocked(board, run1):
+    board["agent"] = "blocked"
+    runs.flush()
+    assert board["blocks"] == {"t_wait1": 1} and runs.load(CARD)["host_blocked"] is True
+    runs.flush()
+    assert board["blocks"] == {"t_wait1": 1}
+    board["agent"] = "working"
+    runs.flush()
+    assert board["cards"]["t_wait1"] == "archived" and runs.load(CARD)["host_blocked"] is False
+
+
+def test_standalone_a_logged_out_run_shows_under_blocked_in_decisions_list(standalone_home, tmp_path, monkeypatch,
+                                                                           capsys):
+    import muster.cli as cli
+    import muster.ledger as ledger
+
+    assert cli.standalone(["decisions", "list", "--json"]) == 0  # loads the files backend's config
+    assert "blocked" in json.loads(capsys.readouterr().out)
+    card = json.loads(core.kanban("create", "--json", "--", "T"))["id"]
+    git_dir, worktree = tmp_path / "gitdir", tmp_path / "wt220"
+    git_dir.mkdir()
+    worktree.mkdir()
+    (git_dir / core.CARD_FILE).write_text(json.dumps({"card": card, "repo": "o/r", "issue": 220, "title": "T",
+                                                      "pane": "p", "workspace": "w", "worktree": str(worktree)}))
+    core.save_json(core.intake_dir() / card / "launch.json", {"card": card, "repo": "o/r", "issue": 220, "launch": {
+        "pane": "p", "path": str(worktree), "host": "herdr-core", "name": "p"}})
+
+    def run(argv):
+        if argv[:2] == ["hc", "get"]:
+            return json.dumps({"address": "t1", "name": "p", "state": "live", "status": AUTH, "status_ms": 5,
+                               "labels": {}, "foreground": {"argv": ["claude"], "cwd": str(worktree)}})
+        assert argv[:1] == ["git"] and argv[-1] == "--absolute-git-dir", argv
+        return f"{git_dir}\n"
+    monkeypatch.setattr(core, "run", run)
+    runs.flush()
+    assert cli.standalone(["decisions", "list", "--json"]) == 0
+    [blocked] = json.loads(capsys.readouterr().out)["blocked"]
+    assert blocked["reason"] == "The agent is blocked: auth: Login reached its time limit · Please run /login."
+    assert ledger.load(config.settings["board"], card)["status"] == "ready"

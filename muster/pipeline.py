@@ -489,7 +489,8 @@ def turn_ended(run, state):
             stop(run, state, "a session ended before its step was done")
             return False
         if agent.get("agent_status") == "blocked":
-            stop(run, state, "a session shows a dialog (an expired login?): look at its tab")
+            stop(run, state, f"a session is blocked: {agent['reason']}" if agent.get("reason")
+                 else "a session shows a dialog (an expired login?): look at its tab")
             return False
         if agent.get("agent_status") not in hosts.READY:
             if state["idle_since"] is not None:

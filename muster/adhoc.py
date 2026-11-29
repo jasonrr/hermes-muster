@@ -162,12 +162,14 @@ def deliver(run, entry):
 def reconcile(run):
     """The backstop for a hook that never ran, and the page for an agent that stopped unfinished.
 
-    Only while the ledger is ready, nothing is queued and no wait card is open. The host shows the
-    pane's agent: gone -> session-end; on a dialog -> notification; newly idle -> stop (completes it
+    Only while the ledger is ready, nothing is queued and no wait card is open but one runs.host_block opened. The
+    host shows the pane's agent: gone -> session-end; blocked -> runs.host_block; newly idle -> stop (completes it
     if its pull request is finished, else silent); idle and unchanged for IDLE_AFTER -> idle (pages).
     """
     card, directory = run["card"], runs.run_dir(run["card"])
-    if not run.get("launched") or runs.owned(card) or (directory / core.WAIT_KIND).exists():
+    if not run.get("launched") or runs.owned(card):
+        return
+    if (directory / core.WAIT_KIND).exists() and not run.get("host_blocked"):  # a hook's wait: the hook closes it
         return
     if events.status(card) != "ready":
         return
@@ -179,8 +181,14 @@ def reconcile(run):
         runs.enqueue(card, "session-end", f"the pane runs {agent.get('agent')}, not {core.adapter().KIND}")
         return
     state, idle_file = agent.get("agent_status"), directory / "idle.json"
-    if state == "blocked":
-        runs.enqueue(card, "notification", "The agent is waiting on a dialog.")
+    if state == "blocked" or run.get("host_blocked"):
+        idle_file.unlink(missing_ok=True)
+
+        def flag(on):
+            with launcher.launch_lock(directory):  # a recover saves run.json under it
+                core.save_json(directory / "run.json", {**runs.load(card), "host_blocked": on})
+        runs.host_block(card, directory, agent, run.get("host_blocked"), flag)
+        return
     if state not in launcher.READY:
         idle_file.unlink(missing_ok=True)
         return

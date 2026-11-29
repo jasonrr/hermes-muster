@@ -415,13 +415,15 @@ def test_unusable_findings_stop_with_the_readers_reason(pipe, make, why):
 @pytest.mark.parametrize("change, why", [
     ("gone", "a session ended before its step was done"),
     ("blocked", "a session shows a dialog (an expired login?): look at its tab"),
+    ("auth", "a session is blocked: auth: Login reached its time limit"),
 ])
 def test_a_gone_or_stuck_agent_stops(pipe, change, why):
     pane = state(pipe)["sessions"][0]["pane"]
     if change == "gone":
         pipe["world"].agents.pop(pane)
-    else:
-        pipe["world"].agents[pane]["agent_status"] = "blocked"
+    else:  # a host with a reason (herdr-core's hc status kind and msg) gives it
+        pipe["world"].agents[pane].update(agent_status="blocked", reason=None if change == "blocked"
+                                          else "auth: Login reached its time limit")
     advance(pipe)
     assert why in requests(pipe)[0]["questions"][0]["text"]
 

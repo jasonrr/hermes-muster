@@ -15,8 +15,9 @@ import fcntl
 import json
 import sqlite3
 import time
+from pathlib import Path
 
-from . import config, core, events, launcher
+from . import config, core, events, hosts, launcher
 
 UNACKED_AFTER = 15 * 60
 ERRORS = (core.CommandError, core.LaunchError, OSError, ValueError, KeyError, TypeError,
@@ -195,6 +196,51 @@ def closed(card):
             and events.status(card) in ("done", "archived"))
 
 
+def host_block(card, directory, agent, flagged, flag, **issue):
+    """A block no hook reported (a logged-out agent runs none, #96): the host's word opens a wait card with its reason,
+    and closes it once the host shows the agent past it. Only a wait this check opened is closed here: `flagged` is
+    the run record's host_blocked, saved by flag(on); a wait a hook opened is the hook's and is not reported twice.
+    The caller has checked that nothing is queued. directory holds the run's wait marker; issue as for enqueue."""
+    blocked = bool(agent) and agent.get("agent_status") == "blocked"
+    wait = (directory / core.WAIT_KIND).exists()
+    if flagged:
+        if wait and not blocked:
+            enqueue(card, "prompt", "the host shows the agent past its block", **issue)  # its delivery closes the wait
+        if not (wait and blocked):
+            flag(False)  # a wait closed another way (the human typed): a block still shown reopens at the next flush
+    elif blocked and not wait:
+        flag(True)  # first: a crash before the enqueue leaves a key with no wait, which the next flush clears
+        enqueue(card, "notification", f"The agent is blocked: {agent['reason']}." if agent.get("reason")
+                else "The agent is waiting on a dialog.", **issue)
+
+
+def issue_runs():
+    """host_block for every live issue run: its hooks are its only other signal. Before the flush's loop, so what it
+    queues is delivered by the same flush."""
+    # ponytail: one board read a minute per issue run whose worktree is still there (cleanup removes it once merged).
+    for record in sorted(core.intake_dir().glob("*/launch.json")):
+        card = record.parent.name
+        try:
+            with launcher.launch_lock(record.parent):  # a launch or recover saves launch.json under it
+                rec = json.loads(record.read_text())
+                launch = rec.get("launch") or {}
+                if (rec.get("retired") or not launch.get("pane") or not launch.get("path")
+                        or not Path(launch["path"]).is_dir() or pending(card) or events.status(card) != "ready"):
+                    continue
+                if not (found := events.context(launch["path"])):
+                    continue
+                git_dir, link = found
+
+                def flag(on):
+                    core.save_json(record, {**json.loads(record.read_text()), "host_blocked": on})
+                host_block(card, git_dir, hosts.of(launch).agent(launch["pane"]), rec.get("host_blocked"), flag,
+                           git_dir=str(git_dir), link=link)
+        except launcher.LaunchFailure:
+            continue  # busy: a launch or recover holds it; the next flush looks
+        except ERRORS as error:
+            log(f"{card} host check: {error}")
+
+
 def flush(args=None):
     from . import adhoc, pipeline  # lazy: both import runs at module level
 
@@ -205,6 +251,7 @@ def flush(args=None):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return 0
+        issue_runs()
         for directory in sorted(p for p in runs_dir().iterdir() if p.is_dir()):
             card = directory.name
             try:

@@ -202,11 +202,13 @@ def shape(t):
     fg = (t or {}).get("foreground") or {}
     if t is None or app(t) is None or program((fg.get("argv") or [""])[0]) != app(t):
         return None
-    state = t["status"].get("state")
+    status = t["status"]
+    state = status.get("state")
     return {"agent": app(t), "name": t.get("name"), "cwd": t.get("cwd"),
             "foreground_cwd": (t.get("foreground") or {}).get("cwd"),
             "agent_status": state if state in STATES else f"hc-{state}", "state_change_seq": t.get("status_ms"),
-            "completion_seq": None, "pane_id": t.get("name") or t["address"], "workspace_id": labels(t).get(LABEL)}
+            "completion_seq": None, "pane_id": t.get("name") or t["address"], "workspace_id": labels(t).get(LABEL),
+            "reason": ": ".join(str(status[k]) for k in ("kind", "msg") if status.get(k)) or None}
 
 
 def agent(target):

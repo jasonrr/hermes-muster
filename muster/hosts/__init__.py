@@ -19,7 +19,8 @@ shapes and fills only the fields it really has. A record made before this seam n
 - `agent(target) -> {"agent", "name", "cwd", "foreground_cwd", "agent_status", "state_change_seq",
   "completion_seq", "pane_id", "workspace_id"} | None`: target is a pane or an agent name. None only when there is
   none; raises core.CommandError when the host cannot tell (try again later). agent_status is idle, working,
-  blocked or done; anything else is neither ready nor delivered.
+  blocked or done; anything else is neither ready nor delivered. A host that can say why its agent waits adds
+  "reason" (herdr-core: hc's status kind and msg, "auth: Login reached its time limit · Please run /login").
 - `start_agent(name, kind, pane, args, env, clean=False)`: start kind in the pane with args, returning once it is
   ready or shows a dialog; raises core.CommandError otherwise (the caller then reads `agent(pane)` itself). clean (a
   role run): kind starts with nothing inherited from the pane's shell but `clean_env`'s names, then env's pairs.
