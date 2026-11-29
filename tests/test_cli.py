@@ -135,6 +135,14 @@ def test_recommend_design_takes_its_choices_and_dispatches_to_decisions(monkeypa
     assert (args.proposal, args.feedback) == ("v1:abc", "f") and cli.main(args, StubCtx()) == 7
 
 
+def test_launch_takes_an_agent_kind_for_one_run():
+    base = ["launch", "--cwd", ".", "--branch", "feat/x", "--title", "t", "--brief", "b"]
+    assert parse(base).agent is None
+    assert parse([*base, "--agent", "omp"]).agent == "omp"
+    with pytest.raises(SystemExit):
+        parse([*base, "--agent", "gemini"])
+
+
 def test_hook_duplicate_takes_only_same_or_different():
     assert parse(["hook", "duplicate", "494", "different"]).verdict == "different"
     with pytest.raises(SystemExit):

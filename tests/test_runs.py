@@ -523,6 +523,41 @@ def test_launch_opens_a_trusted_worktree_and_starts_claude_in_auto_mode(board, c
     assert "bypassPermissions" not in start and "--dangerously-skip-permissions" not in start
 
 
+def test_launch_saves_the_settings_kind_and_agent_overrides_it_for_one_run(board, clone, monkeypatch):
+    monkeypatch.setitem(config.settings, "agent_kind", "codex")
+    board["world"].kind = "codex"
+    assert launch(clone)["launch"]["kind"] == "codex"
+    board["world"].kind = "pi"
+    run = adhoc.launch_run(clone["path"], "fix/y", "Fix another", clone["brief"], agent="pi")
+    assert run["launch"]["kind"] == "pi" and config.settings["agent_kind"] == "codex"
+    starts = [c for c in board["calls"] if c[:3] == ["herdr", "agent", "start"]]
+    assert [c[c.index("--kind") + 1] for c in starts] == ["codex", "pi"]
+
+
+def test_agent_model_is_the_configured_kinds_and_another_kind_gets_only_model(board, clone, monkeypatch):
+    monkeypatch.setitem(config.settings, "agent_model", "sonnet")  # agent_kind stays "claude"
+    board["world"].kind = "codex"
+    run = adhoc.launch_run(clone["path"], "fix/x", "Fix", clone["brief"], agent="codex")
+    other = adhoc.launch_run(clone["path"], "fix/y", "Fix another", clone["brief"], model="gpt-x", agent="codex")
+    assert run["launch"]["model"] == "" and other["launch"]["model"] == "gpt-x"
+    first, second = [c[c.index("--") + 1:] for c in board["calls"] if c[:3] == ["herdr", "agent", "start"]]
+    assert "-m" not in first
+    assert second[second.index("-m") + 1] == "gpt-x"
+
+
+def test_a_role_on_another_kind_is_refused_before_any_card(board, clone):
+    with pytest.raises(core.LaunchError, match="claude only"):
+        adhoc.launch_run(clone["path"], "fix/x", "Fix", clone["brief"], role="coder", verify="true", agent="codex")
+    assert calls(board, "create") == []
+
+
+def test_a_role_on_claude_is_not_refused_when_the_setting_names_another_kind(board, clone, monkeypatch):
+    monkeypatch.setitem(config.settings, "agent_kind", "codex")
+    monkeypatch.setitem(config.settings, "srt_bin", "no-such-srt")
+    with pytest.raises(core.LaunchError, match="sandbox runtime"):  # past the kind check, at the next one
+        adhoc.launch_run(clone["path"], "fix/x", "Fix", clone["brief"], role="coder", verify="true", agent="claude")
+
+
 def test_launch_first_prompt_is_native_not_pasted_or_a_read_of_its_file(board, clone):
     card = launch(clone)["card"]
     [start] = [c for c in board["calls"] if c[:3] == ["herdr", "agent", "start"]]
@@ -629,6 +664,20 @@ def test_a_pane_that_no_longer_runs_claude_ends_the_session(board, run1, monkeyp
     monkeypatch.setattr(core, "run", run)
     runs.flush()
     assert board["cards"] == {CARD: "blocked"}
+
+
+@pytest.mark.parametrize("shown, after", [("codex", "ready"), ("claude", "blocked")])
+def test_reconcile_reads_the_kind_from_the_run_record(board, run1, monkeypatch, shown, after):
+    core.save_json(run1 / "run.json", {**RUN, "launch": {"kind": "codex"}})
+    real = core.run
+
+    def run(argv):
+        if argv[:3] == ["herdr", "agent", "get"]:
+            return json.dumps({"result": {"agent": {"agent": shown, "agent_status": "working", "state_change_seq": 1}}})
+        return real(argv)
+    monkeypatch.setattr(core, "run", run)
+    runs.flush()
+    assert board["cards"] == {CARD: after}
 
 
 def test_queued_prompts_collapse_to_one(board, run1, monkeypatch):
@@ -1148,6 +1197,17 @@ def test_a_logged_out_issue_run_is_blocked_with_the_hosts_reason_on_the_second_f
     runs.flush()
     assert board["cards"] == {"t_220": "ready", "t_wait1": "archived"}
     assert flag_of(issue_run) is False and not (issue_run["git_dir"] / core.WAIT_KIND).exists()
+
+
+@pytest.mark.parametrize("kind, after", [("codex", "blocked"), ("claude", "ready")])
+def test_an_issue_run_on_codex_whose_agent_left_is_ended_by_the_host_check(board, issue_run, kind, after):
+    record = json.loads(issue_run["record"].read_text())
+    core.save_json(issue_run["record"], {**record, "launch": {**record["launch"], "kind": kind}})
+    board["hc"] = None
+    runs.flush()
+    assert board["cards"] == {"t_220": after}  # claude: its own SessionEnd hook reports an end, as before
+    if kind == "codex":
+        assert block_text(board, "t_220") == "The agent's session ended before it opened a pull request."
 
 
 @pytest.mark.parametrize("after", [None, {"app": "claude-code", "state": "error"}])

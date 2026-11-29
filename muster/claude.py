@@ -2,7 +2,6 @@ import json
 import shlex
 from pathlib import Path
 
-KIND = "claude"
 NAME = "Claude"
 DIALOG = True  # AskUserQuestion and permission dialogs, answered by bridge.py
 # Claude Code notification_type values that mean a dialog waits on a person. Not idle_prompt: Claude

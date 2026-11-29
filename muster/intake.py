@@ -124,11 +124,6 @@ def timeline(repo, number):
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
-def agent_settings():
-    """The pane's own agent settings: the muster hooks. Nothing global changes."""
-    return core.adapter().hook_settings(core.hook_cmd())
-
-
 def project_status(repo, number):
     """Set the issue's Status in the configured GitHub Project; one line saying what happened, or None when unset.
     Ids are resolved every launch, never hard-coded."""
@@ -190,7 +185,7 @@ def relaunch(record, directory, at):
     def prepare(rec, git_dir):
         text = brief(repo, number, record["bug"], rec["base"], record.get("auto"))  # no "auto" before #2
         (git_dir / core.BRIEF_FILE).write_text(text)  # the audit copy of what the agent was told
-        Path(rec["settings"]).write_text(json.dumps(agent_settings(), indent=2))
+        core.adapter(core.kind_of(rec)).write(core.hook_cmd(), rec["settings"])
         (git_dir / core.CARD_FILE).write_text(json.dumps(links(record, rec)))
         return text
 
@@ -229,7 +224,7 @@ def launch(repo, issue, card, event=None, auto=None):
                       "created": issue.get("created_at"),
                       "launch": launcher.plan(card, repo, clone, f"{config.settings['branch_prefix']}{number}", base,
                                      f"{short}#{number}", launcher.agent_name("muster", f"{short}-{number}"),
-                                     config.settings["agent_model"], directory / core.SETTINGS_FILE, "muster", launcher.pane_env())}
+                                     config.model_for(config.settings["agent_kind"]), directory / core.SETTINGS_FILE, "muster", launcher.pane_env())}
             if why:
                 launcher.note(record["launch"], why)
             core.save_json(directory / "launch.json", record)

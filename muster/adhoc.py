@@ -2,7 +2,7 @@
 session end and a turn end with a finished pull request become verified kanban events that ping the
 human and wake the agent.
 
-  launch --cwd <clone> --branch <type>/<name> --title <t> --brief <file> [--base <branch>] [--model m] [--role coder|debugger] [--verify <command>]
+  launch --cwd <clone> --branch <type>/<name> --title <t> --brief <file> [--base <branch>] [--model m] [--role coder|debugger] [--verify <command>] [--agent claude|codex|pi|omp]
       [--plan <file> | --design <file>]   a pipeline run instead of a brief (muster.pipeline)
       (--base defaults to the repos entry's @base, else origin's default branch, else main)
       the ledger card (key run:<repo>:<branch>), then <data dir>/runs/<card>/run.json, then the
@@ -177,8 +177,9 @@ def reconcile(run):
     if agent is None:
         runs.enqueue(card, "session-end", "the pane's agent is gone")
         return
-    if agent.get("agent") != core.adapter().KIND:
-        runs.enqueue(card, "session-end", f"the pane runs {agent.get('agent')}, not {core.adapter().KIND}")
+    kind = core.kind_of(run.get("launch"))
+    if agent.get("agent") != kind:
+        runs.enqueue(card, "session-end", f"the pane runs {agent.get('agent')}, not {kind}")
         return
     state, idle_file = agent.get("agent_status"), directory / "idle.json"
     if state == "blocked" or run.get("host_blocked"):
@@ -353,15 +354,10 @@ def relaunch(run, prepare_text):
 
     def prepare(rec, git_dir):
         run.update(workspace=rec["workspace"], worktree=rec["path"], pane=rec["pane"])
-        if run.get("role"):
-            contract = role_prepare(run, rec["path"], git_dir)
-            prompt = prepare_text.rstrip() + "\n" + role_footer(run, contract)
-            settings = core.adapter().role_settings(hook, contract)
-        else:
-            prompt = prepare_text.rstrip() + "\n" + footer(run)
-            settings = core.adapter().hook_settings(hook)
+        contract = role_prepare(run, rec["path"], git_dir) if run.get("role") else None
+        prompt = prepare_text.rstrip() + "\n" + (role_footer(run, contract) if contract else footer(run))
         (directory / "brief.md").write_text(prompt)  # the audit copy of what the agent was told
-        Path(rec["settings"]).write_text(json.dumps(settings, indent=2))
+        core.adapter(core.kind_of(rec)).write(hook, rec["settings"], contract)
         return prompt
 
     def known(git_dir):
@@ -384,7 +380,8 @@ def relaunch(run, prepare_text):
     return run
 
 
-def launch_run(clone, branch, title, brief, base=None, model=None, role=None, verify=None, plan=None, design=None):
+def launch_run(clone, branch, title, brief, base=None, model=None, role=None, verify=None, plan=None, design=None,
+               agent=None):
     """Register the run (card, run.json, subscription), then open its pane. Returns run.json's content.
 
     plan: a plan file run as a pipeline (muster.pipeline) instead of a brief: a walled coder, the plan's first task.
@@ -409,6 +406,10 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
     elif design:
         design_name, design_text = read_design(clone, design)
         tasks, role, verify, model = [], "coder", "true", "opus"  # verify: unused until the plan names one
+    kind = agent or config.settings["agent_kind"]
+    if role and kind != "claude":  # role walls are Claude Code's until the Codex, pi and omp walls land
+        raise core.LaunchError(f"--role, --plan and --design run on claude only for now; this run's agent is {kind} "
+                               f"(the agent_kind setting, or --agent claude for this run)")
     if role:
         contract = roles.get(role)  # raises before any card, like a bad branch
         if contract["done"] == "verify" and not (verify or "").strip():
@@ -448,7 +449,7 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
     # Every input is checked before the card: the plan refuses a bad branch or agent name.
     name = launcher.agent_name("run", f"{repo.split('/', 1)[1]}-{branch.split('/', 1)[1]}")  # one branch, two repos
     rec = launcher.plan(None, repo, clone, branch, base, title[:40], name,
-                        model or config.settings["agent_model"], "", "run", launcher.pane_env())
+                        config.model_for(kind, model), "", "run", launcher.pane_env(), kind=kind)
     if why:
         launcher.note(rec, why)
     runs.runs_dir().mkdir(parents=True, exist_ok=True)
@@ -533,7 +534,8 @@ def launch(args):
     config.require()
     try:
         run = launch_run(args.cwd, args.branch, args.title, args.brief, args.base,
-                         args.model, getattr(args, "role", None), getattr(args, "verify", None), plan, design)
+                         args.model, getattr(args, "role", None), getattr(args, "verify", None), plan, design,
+                         getattr(args, "agent", None))
     except runs.ERRORS as error:
         print(f"muster launch: {' '.join(str(error).split())}", file=sys.stderr)
         return 1
@@ -585,8 +587,8 @@ def recover(card, resend=False, adopt=False):
                     raise launcher.LaunchFailure("refused", f"run {card} predates launch records. Check its "
                                                         f"worktree and pane, then recover with --adopt")
                 plan = launcher.plan(card, run["repo"], run["clone"], run["branch"], run["base"], run["title"][:40],
-                                 launcher.agent_name("run", run["branch"].split("/", 1)[1]), config.settings["agent_model"],
-                                 directory / "settings.json", "run", launcher.pane_env())
+                                 launcher.agent_name("run", run["branch"].split("/", 1)[1]), config.model_for("claude"),
+                                 directory / "settings.json", "run", launcher.pane_env(), kind="claude")
                 plan["host"] = "herdr"  # a run from before launch records lives in herdr, whatever the setting says now
                 plan["path"] = plan["planned"] = hosts.get("herdr").worktree_path(run["clone"], run["branch"])
                 live = hosts.of(plan).agent(run["pane"]) if run.get("pane") else None

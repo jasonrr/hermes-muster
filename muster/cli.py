@@ -37,6 +37,7 @@ def setup(parser):
                    help="write the plan from this approved design with a walled planner, then run it (muster/pipeline.py)")
     p.add_argument("--base", default=None, help="default: the repos entry's @base, else origin's default branch")
     p.add_argument("--model", default=None)
+    p.add_argument("--agent", default=None, choices=config.KINDS, help="the agent kind for this run (default: the agent_kind setting)")
     from . import roles  # lazy, as this file's other muster imports
 
     p.add_argument("--role", default=None, choices=["coder", "debugger"],

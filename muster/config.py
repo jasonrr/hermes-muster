@@ -221,6 +221,14 @@ def repos() -> dict[str, tuple[Path, str, str | None]]:
     return out
 
 
+def model_for(kind, given=None):
+    """The model a run of kind gets: the one given (--model); else agent_model, which names a model of the agent_kind
+    setting's kind, when kind is that kind; else "" (the harness's own default)."""
+    if given:
+        return given
+    return settings["agent_model"] if kind == settings["agent_kind"] else ""
+
+
 def notes_dir() -> Path:
     return Path(settings["notes_dir"]).expanduser() if settings["notes_dir"] else data_dir() / "repos"
 

@@ -245,8 +245,12 @@ def issue_runs():
 
                 def flag(on):
                     core.save_json(record, {**json.loads(record.read_text()), "host_blocked": on})
-                host_block(card, git_dir, hosts.of(launch).agent(launch["pane"]), rec.get("host_blocked"), flag,
-                           git_dir=str(git_dir), link=link)
+                agent = hosts.of(launch).agent(launch["pane"])
+                # Codex registers no SessionEnd hook (muster/codex.py): the host's word is its only end signal.
+                if agent is None and core.kind_of(launch) == "codex":
+                    enqueue(card, "session-end", "the pane's agent is gone", git_dir=str(git_dir), link=link)
+                    continue
+                host_block(card, git_dir, agent, rec.get("host_blocked"), flag, git_dir=str(git_dir), link=link)
         except launcher.LaunchFailure:
             continue  # busy: a launch or recover holds it; the next flush looks
         except ERRORS as error:

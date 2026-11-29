@@ -281,3 +281,12 @@ def test_role_settings_are_in_the_plugin_schema():
     text = (Path(__file__).resolve().parent.parent / "plugin.yaml").read_text()
     for key in ("srt_bin", "sandbox_reads", "role_prepare", "role_prepare_domains", "reviewer_model"):
         assert f"\n  {key}: " in text
+
+
+def test_agent_model_belongs_to_the_configured_kind(monkeypatch):
+    monkeypatch.setitem(config.settings, "agent_kind", "claude")
+    monkeypatch.setitem(config.settings, "agent_model", "sonnet")
+    assert config.model_for("claude") == "sonnet"
+    assert config.model_for("codex") == ""
+    assert config.model_for("codex", "gpt-x") == "gpt-x"
+    assert config.model_for("claude", "opus") == "opus"

@@ -1,6 +1,6 @@
 """events: agent hooks in a muster pane turn waits and endings into kanban events.
 
-Registered only by the pane's own --settings file (intake.agent_settings); a no-op in any checkout
+Registered only by the pane's own --settings file (the run's adapter writes it: muster/claude.py write); a no-op in any checkout
 without <git dir>/muster-card.json. The gateway notifier turns each block or completion into a
 Telegram ping for the human and a queued agent turn.
 
