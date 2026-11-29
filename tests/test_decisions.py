@@ -1390,6 +1390,16 @@ def test_recovery_acts_only_on_the_question_it_chose(world):
     assert decisions.load(q1)["answer"] == {"Approve this design 0?": "Revise; do not implement."}
 
 
+def test_a_cancelled_question_holding_a_part_is_a_failed_delivery_not_superseded(world):
+    q1, rid = approval(questions=2), design({"action": "approve"})
+    decisions.transition(rid, ("answered",), "executing", intent={"reply": APPROVE, "question": q1})  # then killed
+    decisions.answer_part(q1, 0, ["Revise; do not implement", None], 2, lambda parts: {})
+    decisions.transition(q1, ("open",), "stale", outcome="Cancelled in the pane")  # nothing reached the builder
+    decisions.recover(decisions.load(rid))
+    assert state(rid) == ("failed", "You already answered this on the builder's question: Revise; do not implement"
+                                    ". Nothing else was sent.")
+
+
 def test_recovery_answers_the_chosen_question_when_it_is_still_open(world):
     q1, rid = approval(), design({"action": "approve"})
     decisions.transition(rid, ("answered",), "executing", intent={"reply": APPROVE, "question": q1})  # killed before

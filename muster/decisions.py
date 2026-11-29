@@ -683,8 +683,9 @@ def _give(req, ask):
         given = approval_part(ask)
     if given == reply:
         return
-    if given:  # another answer won (superseded, nothing failed): never retargeted
-        fail(rid, f"You already answered this on the builder's question: {given}. Nothing else was sent.", "stale")
+    if given:  # another answer won: superseded only when the question was answered, else nothing reached the builder
+        fail(rid, f"You already answered this on the builder's question: {given}. Nothing else was sent.",
+             "stale" if answered(ask) else "failed")
     else:  # the question ended without one
         fail(rid, f"Not delivered: the builder's question ended without it. {words(req)[1]}")
 
