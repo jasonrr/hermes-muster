@@ -198,20 +198,32 @@ def closed(card):
 
 def host_block(card, directory, agent, flagged, flag, **issue):
     """A block no hook reported (a logged-out agent runs none, #96): the host's word opens a wait card with its reason,
-    and closes it once the host shows the agent past it. Only a wait this check opened is closed here: `flagged` is
-    the run record's host_blocked, saved by flag(on); a wait a hook opened is the hook's and is not reported twice.
+    and closes it once the host shows the agent past it. `flagged` is the run record's host_blocked, saved by
+    flag(value): "seen" after one flush showed the block, True once this check opened its card.
+
+    - The card opens on the second consecutive sighting: a hook one flush late opens its own, with its questions.
+    - A wait a hook opened is the hook's: not reported twice, never closed here.
+    - Only a positive reading (working, or ready) ends the block: a gone pane or an unknown status is no news, and
+      while the host still shows the block no second card opens, even after the human closed the first.
     The caller has checked that nothing is queued. directory holds the run's wait marker; issue as for enqueue."""
-    blocked = bool(agent) and agent.get("agent_status") == "blocked"
+    from . import adhoc  # lazy: adhoc imports runs at module level
+
+    status = (agent or {}).get("agent_status")
     wait = (directory / core.WAIT_KIND).exists()
-    if flagged:
-        if wait and not blocked:
-            enqueue(card, "prompt", "the host shows the agent past its block", **issue)  # its delivery closes the wait
-        if not (wait and blocked):
-            flag(False)  # a wait closed another way (the human typed): a block still shown reopens at the next flush
-    elif blocked and not wait:
-        flag(True)  # first: a crash before the enqueue leaves a key with no wait, which the next flush clears
-        enqueue(card, "notification", f"The agent is blocked: {agent['reason']}." if agent.get("reason")
+    if flagged is True:
+        if status in ("working", *hosts.READY):
+            if wait:
+                enqueue(card, "prompt", "the host shows the agent past its block", **issue)  # its delivery closes it
+            flag(False)
+    elif status == "blocked" and not wait and flagged == "seen":
+        flag(True)  # first: a crash before the enqueue leaves no card, and a positive reading clears the key
+        reason = agent.get("reason") and core.display(adhoc.said(agent["reason"])).rstrip(".")
+        enqueue(card, "notification", f"The agent is blocked: {reason}." if reason
                 else "The agent is waiting on a dialog.", **issue)
+    elif status == "blocked" and not wait:
+        flag("seen")
+    elif flagged:
+        flag(False)  # the sighting was not repeated, or a hook's wait reports it
 
 
 def issue_runs():

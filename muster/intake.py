@@ -176,6 +176,9 @@ def relaunch(record, directory, at):
 
     def save(rec):
         record["launch"] = rec
+        with contextlib.suppress(OSError, ValueError):  # the flush's host check (runs.host_block) owns this key
+            record.update((k, v) for k, v in json.loads((directory / "launch.json").read_text()).items()
+                          if k == "host_blocked")
         core.save_json(directory / "launch.json", record)
 
     at["step"] = "pull requests"
