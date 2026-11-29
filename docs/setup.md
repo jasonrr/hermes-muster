@@ -6,8 +6,8 @@ Muster does, start with the [README](../README.md).
 ## Requirements
 
 - Hermes >= 0.21.5, with its gateway running and connected to Telegram or Slack.
-- herdr TUI >= 0.9.3, Orca (its runtime reachable whenever cron ticks: `orca serve service install`), **or** the Herdr desktop app (`herdr-core`, `hc` >= 0.1.20), `git`, `gh` (logged in) and Claude Code (`claude`). Claude Code is the only supported
-  coding agent.
+- herdr TUI >= 0.9.3, Orca (its runtime reachable whenever cron ticks: `orca serve service install`), **or** the Herdr desktop app (`herdr-core`, `hc` >= 0.1.20), `git`, `gh` (logged in) and a coding agent, signed
+  in: Claude Code (`claude`), Codex (`codex`), pi (`pi`) or omp (`omp`).
 - macOS or Linux.
 - Local clones of the repositories Muster will work in.
 
@@ -119,9 +119,9 @@ or malformed.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `agent_kind` | `claude` | The coding agent. Only `claude` is accepted. |
+| `agent_kind` | `claude` | The coding agent for new runs: `claude`, `codex`, `pi` or `omp`. A run keeps the kind it started with; `muster launch --agent <kind>` picks another for one run. Roles (`--role`, `--plan`, `--design`) run on `claude` only for now. |
 | `host` | `herdr` | Terminal host for new runs: `herdr` (the herdr TUI), `orca` or `herdr-core`. A run keeps the host it started on, so changing this never moves a running job. |
-| `agent_model` | `opus` | The model passed to Claude Code. |
+| `agent_model` | empty | The model passed to the `agent_kind` agent's CLI (`--model`; Codex `-m`). Empty: that agent's own default (Claude Code: `opus`). A run on another kind (`--agent`) gets `--model` if given, else its own default. |
 | `board` | `muster` | The Hermes kanban board. Give Muster its own board, and create it before the first tick. |
 | `operating_profile` | `""` | The Hermes profile Muster runs as. Empty: the profile it is enabled in. See [Operating profile](#operating-profile). |
 | `coordinator_name` | `Coordinator` | The name Muster's messages give your Hermes agent ("Ella is reviewing design v2"). |
@@ -129,6 +129,18 @@ or malformed.
 | `gh_config_dir` | `""` | Empty: the pane uses your own `gh` login. Set it to a `GH_CONFIG_DIR` holding another login, such as a bot's, and the pane's `gh` and `git push` act as that login. The directory must contain `hosts.yml`. |
 | `notes_dir` | `""` | Where [production notes](#production-notes) live. Empty means `$HERMES_HOME/plugin-data/muster/repos`. |
 | `workflow_prompt_file` | `""` | A non-empty file that replaces [`prompts/builder-workflow.md`](../prompts/builder-workflow.md) in every brief. |
+
+### Codex, pi and omp
+
+- **Start.** Codex gets muster's hooks as `-c hooks.…` flags on top of your own config, plus `--dangerously-bypass-hook-trust` and `--dangerously-bypass-approvals-and-sandbox`. It also gets the run's worktree marked trusted on its command line (`-c projects={"<worktree>"={trust_level="trusted"}}`), because Codex otherwise shows a "Trust this folder?" dialog in a new worktree. pi and omp get `-e <checkout>/muster/pi_events.ts`, so muster must be an editable install, as for prompts.
+- **Hooks.** Because of `--dangerously-bypass-hook-trust`, hooks checked into the repository (`.codex/` in the worktree) also run without Codex asking you to trust them. Muster's `-c` hooks replace your own Codex hooks for UserPromptSubmit, PostToolUse, Stop and PermissionRequest for that run; your hooks for other events still run.
+- **Your setup.** Your own config, extensions and login load, as Claude Code's do.
+- **Unconfined.** A plain run on these kinds is unconfined (Codex's own sandbox would stop a commit and a push). Your review of the pull request is the control.
+- **Questions.** Codex has a question UI of its own that muster cannot see or answer, so a Codex, pi or omp agent asks by writing the question to a file and running `hook notification < <file>`. The question shows as a waiting card, and the answer is typed into the pane, by you or by your Hermes agent when you ask it to send it. A design approval or revision from the channel is typed into the pane by muster; if the agent is busy, the card says so and offers the same choice again.
+- **Session end.** Codex reports no session end muster can tell from `/new` or `/clear`, so muster registers none: a Codex run whose pane no longer runs Codex is ended by the next flush.
+- **No permission bridge** for these kinds.
+- **Hosts.** herdr TUI, herdr-core and Orca can host them, Orca untested live.
+- **macOS permission dialog.** The first time Codex runs in a new place, macOS may show a permission dialog that blocks every Codex process until a person answers it (seen 2026-11-29: all Codex commands hung for 15 minutes). If Codex runs hang, look for the dialog and answer it.
 
 ### Operating profile
 

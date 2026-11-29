@@ -45,8 +45,9 @@ The terminal is also a direct view of the work. You can watch the agent, answer 
 pane rather than depending entirely on a factory dashboard or summary. The coding session remains
 accessible alongside Muster's orchestration.
 
-Muster currently supports Claude Code only. Other or multiple harnesses are a possible extension of
-this approach, not a supported capability today.
+Muster runs Claude Code, Codex, pi or omp (`agent_kind`; decision
+docs/decisions/2026-11-29-agent-kinds.md). One adapter module per kind builds the agent's command line, and every
+kind's events reach muster in Claude Code's hook shape. Roles run on Claude Code only for now.
 
 ### Orca
 

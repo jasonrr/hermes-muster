@@ -21,7 +21,7 @@ You run few of these by hand. Cron runs `tick`, `cleanup` and `flush`; your Herm
 | Command | Run by | What it does |
 |---|---|---|
 | `hermes muster tick [--dry-run]` | cron, every minute | Starts newly approved issues. `--dry-run` checks the setup and launches nothing. |
-| `hermes muster launch --cwd <dir> --branch <type>/<name> --title "<title>" --brief <file> [--base <branch>] [--model <model>] [--role coder|debugger] [--verify "<command>"] [--plan <file> | --design <file>]` | Hermes agent | Starts an [ad-hoc run](#ad-hoc-runs). `--brief`, `--plan` and `--design` are alternatives: give one of the three. |
+| `hermes muster launch --cwd <dir> --branch <type>/<name> --title "<title>" --brief <file> [--base <branch>] [--model <model>] [--agent claude|codex|pi|omp] [--role coder|debugger] [--verify "<command>"] [--plan <file> | --design <file>]` | Hermes agent | Starts an [ad-hoc run](#ad-hoc-runs). `--brief`, `--plan` and `--design` are alternatives: give one of the three. |
 | `hermes muster open --cwd <dir> --label "<label>"` | Hermes agent | Opens an [analysis workspace](#analysis-workspaces). |
 | `hermes muster recover <card> [--resend] [--adopt]` | you | Retries a failed launch. See [recovery](#recovery). |
 | `hermes muster cleanup [--dry-run]` | cron, every 5 minutes | Removes finished workspaces. `--dry-run` reports what it would do. |
@@ -67,6 +67,7 @@ Your Hermes agent's `muster:dispatch` skill writes your request to a brief file 
   `_` and `-`. Each branch can be used for one run only.
 - **Base:** `--base`, else the repository's `@base` in `repos`, else origin's default branch.
 - **Model:** `--model`, else `agent_model`.
+- **Agent:** `--agent`, else `agent_kind`. A role (`--role`, `--plan`, `--design`) on another kind than claude is refused before any card.
 - **Output:** the run as JSON (exit 0), or the reason on stderr (exit 1). A failed step blocks the card;
   the retry is yours with `recover`.
 - **Brief:** your brief, then a footer naming the card, branch and base, the same "ask the human" and

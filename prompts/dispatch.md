@@ -24,7 +24,7 @@ Only when the human asks for coding work in a terminal pane.
      --branch <feat|fix|chore|deps>/<name> --title "<short title>" --brief <file>
    ```
 
-   Optional: `--base <branch>` (default `main`), `--model <model>` (default: the `agent_model` setting).
+   Optional: `--base <branch>` (default `main`), `--model <model>` (default: the `agent_model` setting), `--agent claude|codex|pi|omp` (default: the `agent_kind` setting; only when the human names an agent).
 
    **Roles.** Only when the human asks for one. Without `--role` the run is the usual builder. A role run is walled in
    by the operating system: no network and no GitHub login, and it cannot ask the human anything. If it is stuck,
