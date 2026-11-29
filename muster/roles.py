@@ -92,7 +92,8 @@ def hidden():
 
 
 def resolve(run):
-    """The run's contract with every place filled in, plus `hidden`: new lists, absolute paths as strings."""
+    """The run's contract with every place filled in, plus `hidden` and, for a Codex run, its `codex_home`: new lists,
+    absolute paths as strings."""
     role, directory = get(run["role"]), runs.run_dir(run["card"])
     places = {"worktree": run["worktree"], "git": run["git_dir"],
               "scratch": str(directory / "scratch"), "cache": str(directory / "cache")}
@@ -103,7 +104,8 @@ def resolve(run):
     extra = [str(Path(p).expanduser()) for p in config.settings["sandbox_reads"]]
     return {**role, "tools": list(role["tools"]), "reads": fill(role["reads"]) + extra, "writes": fill(role["writes"]),
             "locked": fill(role["locked"]), "network": list(role["network"]), "outputs": fill(role["outputs"]),
-            "blocked": role["blocked"].format(**places), "hidden": hidden()}
+            "blocked": role["blocked"].format(**places), "hidden": hidden(),
+            **({"codex_home": run["codex_home"]} if run.get("codex_home") else {})}  # fixed at launch (codex.write)
 
 
 def reviewer_model(repo):

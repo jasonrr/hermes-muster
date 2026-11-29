@@ -191,6 +191,38 @@ def test_a_symlinked_rule_path_is_also_ruled_by_its_real_path(tmp_path):
     assert fs[str(link)] == fs[os.path.realpath(real)] == "deny"
 
 
+def test_a_symlinked_write_path_gets_one_rule_by_its_real_path(tmp_path):
+    real = tmp_path / "real-run"
+    real.mkdir()
+    link = tmp_path / "run-link"
+    link.symlink_to(real)
+    fs = profile_of(role_argv(tmp_path, {**CONTRACT, "writes": [str(link)]}))["filesystem"]
+    assert fs[os.path.realpath(real)] == "write" and str(link) not in fs
+
+
+def test_a_write_path_through_a_worktree_link_that_leaves_the_worktree_is_refused(tmp_path):
+    wt, outside = tmp_path / "wt", tmp_path / "outside"
+    (wt / "docs").mkdir(parents=True)
+    outside.mkdir()
+    (wt / "docs" / "plans").symlink_to(outside)
+    (wt / "docs" / "inner").mkdir()
+    (wt / "docs" / "fine").symlink_to(wt / "docs" / "inner")
+    with pytest.raises(core.LaunchError, match="docs/plans"):
+        codex.write(HOOK, tmp_path / "s.json", {**CONTRACT, "writes": [str(wt / "docs/plans")]}, cwd=str(wt))
+    assert not (tmp_path / "s.json").exists()
+    codex.write(HOOK, tmp_path / "s.json", {**CONTRACT, "writes": [str(wt / "docs/fine")]}, cwd=str(wt))  # stays inside
+
+
+def test_a_contract_that_names_its_codex_home_uses_it_not_the_environment(tmp_path, monkeypatch):
+    home = tmp_path / "launch-home"
+    home.mkdir()
+    (home / "config.toml").write_text('[mcp_servers.exa]\ncommand = "exa"\n')
+    argv = role_argv(tmp_path, {**CONTRACT, "codex_home": str(home)})  # the environment's CODEX_HOME is conftest's
+    assert profile_of(argv)["filesystem"][str(home.resolve())] == "deny"
+    assert str(codex.home()) not in profile_of(argv)["filesystem"]
+    assert flags(argv)["mcp_servers"] == '{"exa"={enabled=false}}'
+
+
 def test_a_locked_path_that_is_also_written_stays_read_only_and_odd_paths_survive_as_toml(tmp_path):
     odd = '/a "q" \\ 😀/wt'
     contract = {**CONTRACT, "hidden": [], "reads": [odd], "writes": [odd, odd + "/out"], "locked": [odd + "/out"]}
@@ -238,7 +270,7 @@ def test_a_codex_role_turns_off_every_mcp_server_in_one_table_and_apps_plugins_a
 
 def test_mcp_ids_none_without_a_config_skip_what_is_not_a_server_and_refuse_a_malformed_file(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "none"))
-    assert codex.mcp_ids() == []
+    assert codex.mcp_ids() == [] == codex.mcp_ids(codex.home())
     home = tmp_path / "codex"
     home.mkdir()
     monkeypatch.setenv("CODEX_HOME", str(home))

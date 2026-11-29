@@ -49,11 +49,11 @@ def home():
     return Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser().resolve()
 
 
-def mcp_ids():
-    """Every MCP server id in the user's Codex config, to turn each off. A missing or unreadable file has none, and an
+def mcp_ids(codex_home=None):
+    """Every MCP server id in a Codex home's config (default: home()), to turn each off. A missing or unreadable file has none, and an
     entry that is not a table is no server. A file that does not parse refuses the role: its servers would start
     with no way for muster to turn them off."""
-    path = home() / "config.toml"
+    path = Path(codex_home or home()) / "config.toml"
     try:
         data = tomllib.loads(path.read_text())
     except OSError:
@@ -67,13 +67,14 @@ def mcp_ids():
 
 def wall(contract):
     """The role's wall as codex -c flags, from the contract claude.role_settings and sandbox.profile take
-    (roles.resolve). Each path is ruled as given and by its real path (a symlinked hidden folder stays hidden); a
-    later rule for the same path wins, so a locked path that is also written is read-only. Codex lets the most
+    (roles.resolve). A hidden, read or locked path is ruled as given and by its real path (a symlinked hidden folder
+    stays hidden); a written path by its real path only: Codex refuses a session whose writable root contains a
+    symlink (measured 2026-11-29, codex 0.171). A later rule for the same path wins, so a locked path that is also written is read-only. Codex lets the most
     specific path win (measured 2026-11-29)."""
     rules = {"/": "read"}
     for key, rule in (("hidden", "deny"), ("reads", "read"), ("writes", "write"), ("locked", "read")):
         for path in contract[key]:
-            for each in dict.fromkeys((path, os.path.realpath(path))):
+            for each in dict.fromkeys((os.path.realpath(path),) if key == "writes" else (path, os.path.realpath(path))):
                 rules[each] = rule
     domains, loopback = list(contract["network"]), bool(contract.get("loopback"))
     network = "enabled=false"
@@ -103,8 +104,17 @@ def write(hook_cmd, settings, contract=None, cwd=None):
     if os.path.lexists(codex_dir):
         raise core.LaunchError(f"{codex_dir} exists: a Codex role cannot be walled in a repository that ships Codex "
                                f"settings (they can widen the wall). Run this role with --agent claude")
-    walled = wall({**contract, "hidden": [*contract["hidden"], str(home())]})  # its login, wherever CODEX_HOME is
-    servers = mcp_ids()
+    # Cut test: without this a link in the repo (docs/plans -> ~) turns a write path into a write grant on the link's target.
+    real_cwd = os.path.realpath(cwd)
+    for path in contract["writes"]:
+        inside = any(Path(path).is_relative_to(base) for base in (cwd, real_cwd))
+        if inside and not Path(os.path.realpath(path)).is_relative_to(real_cwd):
+            raise core.LaunchError(f"{path} is inside the worktree but its real path {os.path.realpath(path)} is not: "
+                                   f"a Codex role cannot write through a link that leaves the worktree. Remove the "
+                                   f"link or run this role with --agent claude")
+    login = contract.get("codex_home") or home()  # the run's, fixed at launch (adhoc.launch_run), not this process's
+    walled = wall({**contract, "hidden": [*contract["hidden"], str(login)]})  # its login, wherever CODEX_HOME is
+    servers = mcp_ids(login)
     off = ["-c", "mcp_servers={" + ",".join(f"{toml(name)}={{enabled=false}}" for name in servers) + "}"] if servers else []
     core.save_json(Path(settings), {"argv": [*walled, *OFF, *off]})
 
@@ -116,10 +126,10 @@ def command(model, hook_cmd, settings, tools=None, cwd=None):
     A role's wall comes from the settings file write() saved."""
     argv = ["codex", *(["-m", model] if model else []), "-c", "check_for_update_on_startup=false"]
     if cwd:
-        argv += ["-c", f'projects={{{json.dumps(cwd, ensure_ascii=False)}={{trust_level="trusted"}}}}']
+        argv += ["-c", f'projects={{{toml(cwd)}={{trust_level="trusted"}}}}']
     for name, event in HOOKS.items():
         line = shlex.join([*hook_cmd, event])
-        argv += ["-c", f'hooks.{name}=[{{hooks=[{{type="command",command={json.dumps(line, ensure_ascii=False)}}}]}}]']
+        argv += ["-c", f'hooks.{name}=[{{hooks=[{{type="command",command={toml(line)}}}]}}]']
     if tools is None:  # a plain run: unconfined (module docstring)
         return [*argv, "--dangerously-bypass-hook-trust", "--dangerously-bypass-approvals-and-sandbox"]
     # A role (tools given). Codex has no per-tool list, so the list itself is unused: the profile is the wall. Never

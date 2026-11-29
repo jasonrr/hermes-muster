@@ -5,8 +5,8 @@ fix it.
 
 The operating system enforces these walls. They are not suggestions and there is no way to ask for more:
 
-- You cannot change any file in the worktree$no_edit. $writer work
-  only under `$scratch` and `$cache`. Write your two files$with_write.
+- You cannot change any file in the worktree. File writes and shell commands work
+  only under `$scratch` and `$cache`. Write your two files there.
 - No network at all, `localhost` included. A refused connection is the wall, not an outage. Dependencies are
   already installed.
 - Your home folder is unreadable. Git's own directory is read-only.

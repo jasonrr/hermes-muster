@@ -344,6 +344,27 @@ def test_a_codex_pipeline_with_a_tier_missing_is_refused_before_any_card(board, 
     assert not board["world"].worktrees
 
 
+def test_every_session_of_a_codex_run_keeps_the_codex_home_it_was_launched_with(board, clone, srt, tmp_path, monkeypatch):
+    board["world"].kind = "codex"
+    monkeypatch.setitem(config.settings, "model_tiers", ["haiku=a", "sonnet=b", "opus=c"])
+    login = tmp_path / "login"
+    login.mkdir()
+    (login / "config.toml").write_text('[mcp_servers.exa]\ncommand = "exa"\n')
+    monkeypatch.setenv("CODEX_HOME", str(login))
+    run = adhoc.launch_run(clone["path"], "fix/x", "Build it", None, plan=str(plan_file(tmp_path)), agent="codex")
+    assert runs.load(run["card"])["codex_home"] == str(login.resolve())
+    monkeypatch.delenv("CODEX_HOME")  # a later session by cron or the gateway: another environment
+    run, state, directory = runs.load(run["card"]), pipeline.load(run["card"]), runs.run_dir(run["card"])
+    with launcher.launch_lock(directory):
+        rec = pipeline.start_session(run, state, "reviewer", "sonnet", "Review it.", out="/x/findings.json",
+                                     label="t1-reviewer")
+    assert dict(p.split("=", 1) for p in rec["env"])["CODEX_HOME"] == str(login.resolve())
+    argv = json.loads((directory / f"settings-{state['seq']}.json").read_text())["argv"]
+    wall = next(v for v in argv if v.startswith("permissions.muster="))
+    assert json.dumps(str(login.resolve())) + '="deny"' in wall
+    assert next(v for v in argv if v.startswith("mcp_servers=")) == 'mcp_servers={"exa"={enabled=false}}'
+
+
 def test_every_codex_session_gets_the_mapped_model(board, clone, srt, tmp_path, monkeypatch):
     board["world"].kind = "codex"
     monkeypatch.setitem(config.settings, "model_tiers", ["haiku=gpt-small", "sonnet=gpt-mid", "opus=gpt-big"])

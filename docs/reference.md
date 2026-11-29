@@ -86,7 +86,7 @@ verify command inside the same wall. If it passes, muster commits what was stage
 pull request; the card then completes as any run's. If it fails, nothing is published and nothing tells the agent:
 you are paged after ten idle minutes with the last line of the command's output.
 
-`--role debugger`: the agent cannot change the worktree and has no Edit tool (on Claude Code; on Codex the profile alone walls file edits); its Write tool reaches only its
+`--role debugger`: the agent cannot change the worktree and has no Edit tool (on Claude Code; on Codex the profile alone walls file edits); file writes reach only its
 `scratch` and cache folders. It is finished when
 `root-cause.md` and `repro.sh` exist in the run's `scratch` folder (`<data dir>/runs/<card>/scratch`); the card
 completes with the report's path. No pull request is made. Its worktree and branch stay until you remove them.
@@ -97,7 +97,7 @@ reaches it or its commands. Its environment is `PATH`, `HOME`, `TERM` and `LANG`
 own (`MUSTER_HOME` or `HERMES_HOME`, `MUSTER_PANE`), empty `GH_TOKEN` and `GITHUB_TOKEN`, git pointed away from
 your config (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), and caches and config in the run's own folder
 (`XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `npm_config_cache`), plus what Claude Code and its sandbox set themselves.
-Every shell command the agent runs has the worktree's `.venv/bin` and `node_modules/.bin` first on `PATH`, in the
+On Claude Code, every shell command the agent runs has the worktree's `.venv/bin` and `node_modules/.bin` first on `PATH`, in the
 order the verify command has them, so a command finds the same program in the pane and in muster's check. Muster
 writes that `export` to `<data dir>/runs/<card>/env.sh` and passes it as Claude Code's `CLAUDE_ENV_FILE`, which
 Claude Code runs before each Bash command. Claude itself is still found on the pane shell's `PATH`, so a

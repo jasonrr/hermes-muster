@@ -217,15 +217,16 @@ def footer(run):
                                                   f"{config.muster_cli()} hook --card {run['card']}")) + "\n"
 
 
-def role_env(card, kind="claude"):
+def role_env(card, kind="claude", codex_home=None):
     """A role pane's env pairs: no gh login at all (muster publishes), git blind to the unreadable home (its config
     and its ignore file, $XDG_CONFIG_HOME/git/ignore), caches in the run's own folder, and env.sh (role_prepare)
     sourced by Claude Code before each Bash command. For Codex also TMPDIR, inside the run's cache (the macOS default
-    is outside the wall, and xcrun and clang need one, measured 2026-11-29), and CODEX_HOME, so the Codex the clean
-    pane starts reads the config whose MCP servers muster turned off (codex.mcp_ids)."""
+    is outside the wall, and xcrun and clang need one, measured 2026-11-29), and CODEX_HOME (the run's, fixed at
+    launch: run["codex_home"]; this process's only for a record from before), so the Codex the clean pane starts
+    reads the config whose MCP servers muster turned off (codex.mcp_ids)."""
     cache = runs.run_dir(card) / "cache"
     pairs = [p for p in launcher.pane_env() if not p.startswith(("GH_CONFIG_DIR=", "GH_TOKEN=", "GITHUB_TOKEN="))]
-    own = [f"TMPDIR={cache / 'tmp'}", f"CODEX_HOME={codex.home()}"] if kind == "codex" else []
+    own = [f"TMPDIR={cache / 'tmp'}", f"CODEX_HOME={codex_home or codex.home()}"] if kind == "codex" else []
     return [*pairs, "GH_TOKEN=", "GITHUB_TOKEN=", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
             f"XDG_CACHE_HOME={cache}", f"XDG_CONFIG_HOME={cache / 'config'}", f"npm_config_cache={cache / 'npm'}",
             f"CLAUDE_ENV_FILE={runs.run_dir(card) / 'env.sh'}", *own]
@@ -265,12 +266,6 @@ def role_prepare(run, path, git_dir):
     return contract
 
 
-# What a role prompt says about the agent's own tools: Claude Code's words, or plain ones for a kind without them.
-ROLE_WORDS = {True: {"no_edit": ", and you have no Edit tool", "writer": "The Write tool and shell commands",
-                     "with_write": " with the Write tool"},
-              False: {"no_edit": "", "writer": "File edits and shell commands", "with_write": ""}}
-
-
 def role_footer(run, contract):
     directory = runs.run_dir(run["card"])
     claude_kind = core.kind_of(run.get("launch")) == "claude"
@@ -280,7 +275,7 @@ def role_footer(run, contract):
     check = "\n" + (config.prompt("role-command-check", work=work) if claude_kind else config.prompt("role-tool-paths"))
     return "\n" + config.prompt(contract["prompt"], card=run["card"], repo=run["repo"], branch=run["branch"],
                                 base=run["base"], cache=directory / "cache", scratch=directory / "scratch",
-                                verify=run.get("verify") or "", command_check=check, **ROLE_WORDS[claude_kind]) + "\n"
+                                verify=run.get("verify") or "", command_check=check) + "\n"
 
 
 def said(text, limit=300):
@@ -415,6 +410,7 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
     if role == "planner":
         raise core.LaunchError("--role planner runs only inside a pipeline (--design)")
     kind = agent or config.settings["agent_kind"]
+    codex_home = None
     if (role or plan or design) and kind not in ("claude", "codex"):  # pi's and omp's walls land in PR 3
         raise core.LaunchError(f"--role, --plan and --design run on claude and codex only for now; this run's agent is "
                                f"{kind} (the agent_kind setting, or --agent claude for this run)")
@@ -424,7 +420,7 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
         role, verify, model = "coder", tasks[0]["verify"], tasks[0]["model"]
     elif design:
         design_name, design_text = read_design(clone, design)
-        tasks, role, verify, model = [], "coder", "true", "opus"  # verify: unused until the plan names one
+        tasks, role, verify, model = [], "coder", "true", pipeline.PLANNER_TIER  # verify: unused until the plan names one
     if role:
         contract = roles.get(role)  # raises before any card, like a bad branch
         if contract["done"] == "verify" and not (verify or "").strip():
@@ -451,12 +447,13 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
     if role:  # every tier this run can reach, mapped now: a missing one refuses before any card or worktree
         reach = {chosen}
         if plan or design:  # branch fix and standby coder: sonnet; reviewers: reviewer_model; a planner's plan: any tier
-            reach |= {"sonnet", roles.reviewer_model(repo), *(t["model"] for t in tasks), *(config.TIERS if design else ())}
+            reach |= {pipeline.FIX_TIER, roles.reviewer_model(repo), *(t["model"] for t in tasks), *(config.TIERS if design else ())}
         for each in reach:
             roles.tier(kind, each)
         chosen = roles.tier(kind, chosen)
     if role and kind == "codex":  # codex.write refuses both again before each start; here before any card or worktree
-        codex.mcp_ids()  # raises on a Codex config that does not parse
+        codex_home = codex.home()  # decided once: every session of this run, wherever it starts, uses it
+        codex.mcp_ids(codex_home)  # raises on a Codex config that does not parse
         try:
             core.run(["git", "-C", str(clone), "cat-file", "-e", f"origin/{base}:.codex"])
         except core.CommandError:
@@ -500,8 +497,8 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
         run = {"card": card, "repo": repo, "clone": str(clone), "branch": branch, "base": base, "title": title,
                "launch": rec}
         if role:
-            rec.update(tools=list(roles.get(role)["tools"]), env=role_env(card, kind))
-            run.update(role=role, verify=verify)
+            rec.update(tools=list(roles.get(role)["tools"]), env=role_env(card, kind, codex_home))
+            run.update(role=role, verify=verify, **({"codex_home": str(codex_home)} if codex_home else {}))
         if plan or design:  # before run.json, the commit point: a pipeline run never exists without its state
             run["pipeline"] = True
             pipeline.save(card, pipeline.new_state(tasks, design=design_name if design else None))
@@ -633,7 +630,7 @@ def recover(card, resend=False, adopt=False):
                 raise launcher.LaunchFailure("refused", f"{prs[0]} is already open or merged from {run['branch']}; "
                                                     f"nothing to relaunch")
             # The recorded env pairs were fixed at launch; the hermes homes may have moved since.
-            run["launch"]["env"] = role_env(card, core.kind_of(run["launch"])) if run.get("role") else launcher.pane_env()
+            run["launch"]["env"] = role_env(card, core.kind_of(run["launch"]), run.get("codex_home")) if run.get("role") else launcher.pane_env()
             if resend:
                 run["launch"]["resend"] = True
             if adopt:

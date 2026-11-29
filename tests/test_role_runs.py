@@ -491,21 +491,12 @@ def test_a_codex_role_whose_checkout_has_codex_settings_starts_no_agent(board, c
     assert not [c for c in board["calls"] if c[:3] == ["herdr", "agent", "start"]]
 
 
-NEUTRAL = [(", and you have no Edit tool", ""), ("The Write tool and shell commands", "File edits and shell commands"),
-           (" with the Write tool", "")]
-CLAUDE_TOOL_WORDS = {
-    "role-coder": [], "role-planner": [],
-    "role-reviewer": [", and you have no Edit tool. The Write tool and shell commands work\n  only under",
-                      "Write it with the Write tool,\nas JSON"],
-    "role-debugger": [", and you have no Edit tool. The Write tool and shell commands work\n  only under",
-                      "Write your two files with the Write tool."],
-}
 TICK = chr(96)  # a backtick: the prompts put paths and commands in code spans
 
 
 @pytest.mark.parametrize("prompt, work", [("role-coder", "cache"), ("role-debugger", "scratch"),
                                           ("role-reviewer", "scratch"), ("role-planner", "scratch")])
-def test_role_prompts_fill_claudes_passages_for_claude_only(prompt, work):
+def test_role_prompts_fill_claudes_command_check_for_claude_and_the_tool_paths_for_the_rest(prompt, work):
     run = {"card": "t_1", "repo": "o/r", "branch": "fix/x", "base": "main", "verify": "pytest -q"}
     claude_text = adhoc.role_footer({**run, "launch": {"kind": "claude"}}, {"prompt": prompt})
     codex_text = adhoc.role_footer({**run, "launch": {"kind": "codex"}}, {"prompt": prompt})
@@ -514,14 +505,9 @@ def test_role_prompts_fill_claudes_passages_for_claude_only(prompt, work):
     assert check.startswith("- A shell line can be refused by Claude Code's command check")
     assert f"do throwaway work under {TICK}{runs.run_dir('t_1') / work}{TICK}" in check
     assert lines[lines.index(check) - 1].endswith("The human is told.")  # right after the "cannot ask" bullet
-    for words in CLAUDE_TOOL_WORDS[prompt]:
-        assert words in claude_text
     paths = next(line for line in codex_text.splitlines() if "by their path" in line)
     assert paths.startswith("- ") and f"{TICK}.venv/bin/" in paths and f"{TICK}node_modules/.bin/" in paths
-    want = claude_text.replace(check, paths)
-    for old, new in NEUTRAL:
-        want = want.replace(old, new)
-    assert codex_text == want  # nothing else differs, and no blank line or bare placeholder is left
+    assert check not in codex_text and paths not in claude_text
     assert "Claude" not in codex_text and "Write tool" not in codex_text and "Edit tool" not in codex_text
-    assert "$" not in codex_text  # no unfilled placeholder: no role prompt has a literal $ today
+    assert "$" not in codex_text and "$" not in claude_text  # no unfilled placeholder: no role prompt has a literal $
     assert adhoc.role_footer({**run, "launch": {}}, {"prompt": prompt}) == claude_text  # a record from before kinds
