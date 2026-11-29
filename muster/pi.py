@@ -14,7 +14,7 @@ DIALOG = False
 EXTENSION = Path(__file__).resolve().with_name("pi_events.ts")
 
 
-def write(hook_cmd, settings, contract=None):
+def write(hook_cmd, settings, contract=None, cwd=None):
     """Nothing: the extension is this package's own file, and the hook command is an env pair."""
 
 

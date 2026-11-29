@@ -36,8 +36,8 @@ def kind_of(rec):
 
 def adapter(kind):
     """An agent kind's adapter, the module muster/<kind>.py (config.KINDS). Each has NAME (the agent's name in
-    messages), DIALOG (True when it asks through dialogs muster answers), write(hook_cmd, settings, contract=None)
-    (its files), command(model, hook_cmd, settings, tools=None, cwd=None) (the whole command line; cwd is the run's worktree) and env(hook_cmd) (extra
+    messages), DIALOG (True when it asks through dialogs muster answers), write(hook_cmd, settings, contract=None, cwd=None)
+    (its files; cwd is the run's worktree, which a Codex role requires), command(model, hook_cmd, settings, tools=None, cwd=None) (the whole command line; cwd is the run's worktree) and env(hook_cmd) (extra
     NAME=value pairs for the pane). No base class, as hosts/ and channels/."""
     if kind not in config.KINDS:
         raise config.ConfigError(f"muster: agent kind {kind!r} is not one of {', '.join(config.KINDS)}")

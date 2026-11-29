@@ -310,7 +310,7 @@ def ensure_sessions(run, state):
         (directory / "brief.md").write_text(prompt)  # the newest session's, for audit
         adapter = core.adapter(core.kind_of(rec))
         for file in (rec["settings"], directory / "settings.json"):  # events.muster_pages reads settings.json
-            adapter.write(hook, file, contract)
+            adapter.write(hook, file, contract, cwd=rec["path"])
         return prompt
 
     for rec in state["sessions"]:

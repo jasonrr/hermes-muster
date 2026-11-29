@@ -180,6 +180,9 @@ def require():
         name, eq, model = item.partition("=")
         if not eq or name.strip() not in TIERS or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", model.strip()):
             raise ConfigError(f"muster: model_tiers entry {item!r} is not tier=model (tier: {', '.join(TIERS)})")
+    names = [item.partition("=")[0].strip() for item in settings["model_tiers"]]
+    if len(set(names)) < len(names):
+        raise ConfigError("muster: model_tiers names a tier twice")
     for domain in settings["role_prepare_domains"]:
         if not re.fullmatch(r"[A-Za-z0-9*][A-Za-z0-9.*-]*", domain):
             raise ConfigError(f"muster: role_prepare_domains entry {domain!r} is not a bare domain")

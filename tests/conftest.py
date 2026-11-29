@@ -51,6 +51,7 @@ def sandbox(tmp_path, monkeypatch):
     }.items():
         monkeypatch.setitem(config.settings, key, value)
     monkeypatch.setattr(orca, "ROOT", str(tmp_path / "orca-workspaces"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))  # never the operator's ~/.codex (codex.mcp_ids)
     return tmp_path
 
 

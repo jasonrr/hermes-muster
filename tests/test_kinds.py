@@ -13,12 +13,14 @@ from muster import claude, codex, config, core, omp, pi
 HOOK = ["/opt/my dir/muster", "hook", "--card", "t_1"]
 
 
-def test_every_kind_has_an_adapter_with_the_contract():
+def test_every_kind_has_an_adapter_with_the_contract(tmp_path):
     for kind in config.KINDS:
         adapter = core.adapter(kind)
         assert isinstance(adapter.NAME, str) and isinstance(adapter.DIALOG, bool)
         assert adapter.command("", HOOK, Path("/r/settings.json"))[0] == kind
         assert all(isinstance(pair, str) and "=" in pair for pair in adapter.env(HOOK))
+        adapter.write(HOOK, tmp_path / f"{kind}.json", None, cwd=str(tmp_path))  # every adapter takes cwd
+        assert (tmp_path / f"{kind}.json").exists() == (kind == "claude")  # only Claude's hooks live in a file
     assert [core.adapter(k).DIALOG for k in config.KINDS] == [True, False, False, False]
 
 
@@ -134,3 +136,137 @@ def test_the_extension_sends_each_harness_event_to_the_hook_in_claudes_shape(age
         ("session-end", {"hook_event_name": "SessionEnd", "reason": "quit", **base}),
         ("session-end", {"hook_event_name": "SessionEnd", "reason": "quit" if agent == "omp" else "clear", **base}),
     ]
+
+
+CONTRACT = {"tools": ["Bash", "Read"], "hidden": ["/Users/me", "/data"],
+            "reads": ["/Users/me/wt", "/Users/me/clone/.git", "/data/runs/t_1/cache"],
+            "writes": ["/Users/me/wt", "/data/runs/t_1/cache"], "locked": ["/Users/me/wt/.git"],
+            "network": [], "loopback": False}
+
+
+def flags(argv):
+    """-c values by key: {"permissions.muster": "{...}", ...}."""
+    return dict(v.split("=", 1) for f, v in zip(argv, argv[1:]) if f == "-c")
+
+
+def profile_of(argv):
+    return tomllib.loads(f"v = {flags(argv)['permissions.' + codex.PROFILE]}")["v"]
+
+
+def role_argv(tmp_path, contract=CONTRACT, model=""):
+    wt = tmp_path / "wt"
+    wt.mkdir(exist_ok=True)
+    settings = tmp_path / "settings.json"
+    codex.write(HOOK, settings, contract, cwd=str(wt))
+    return codex.command(model, HOOK, settings, contract["tools"], cwd=str(wt))
+
+
+def test_a_codex_role_compiles_the_contract_into_one_permission_profile(tmp_path):
+    argv = role_argv(tmp_path)
+    got = flags(argv)
+    assert tomllib.loads(f"v = {got['default_permissions']}")["v"] == codex.PROFILE
+    assert profile_of(argv) == {
+        "filesystem": {"/": "read", "/Users/me": "deny", "/data": "deny", str(codex.home()): "deny",
+                       "/Users/me/wt": "write", "/Users/me/clone/.git": "read", "/data/runs/t_1/cache": "write",
+                       "/Users/me/wt/.git": "read"},
+        "network": {"enabled": False}}
+    assert got["approval_policy"] == '"never"'
+    assert "features.network_proxy" not in got and "mcp_servers" not in got  # conftest's CODEX_HOME has no config
+
+
+def test_codex_home_is_denied_even_outside_home_and_a_relative_one_is_resolved(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "opt-codex"))  # tmp_path is not under the home folder
+    assert profile_of(role_argv(tmp_path))["filesystem"][str((tmp_path / "opt-codex").resolve())] == "deny"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CODEX_HOME", "rel")
+    assert codex.home() == (tmp_path / "rel").resolve()
+
+
+def test_a_symlinked_rule_path_is_also_ruled_by_its_real_path(tmp_path):
+    real = tmp_path / "real-hidden"
+    real.mkdir()
+    link = tmp_path / "hidden-link"
+    link.symlink_to(real)
+    fs = profile_of(role_argv(tmp_path, {**CONTRACT, "hidden": [str(link)]}))["filesystem"]
+    assert fs[str(link)] == fs[os.path.realpath(real)] == "deny"
+
+
+def test_a_locked_path_that_is_also_written_stays_read_only_and_odd_paths_survive_as_toml(tmp_path):
+    odd = '/a "q" \\ 😀/wt'
+    contract = {**CONTRACT, "hidden": [], "reads": [odd], "writes": [odd, odd + "/out"], "locked": [odd + "/out"]}
+    assert profile_of(role_argv(tmp_path, contract))["filesystem"] == {
+        "/": "read", str(codex.home()): "deny", odd: "write", odd + "/out": "read"}
+
+
+def test_a_codex_roles_network_is_off_or_an_allowlist_through_codexs_proxy(tmp_path):
+    def network(**kw):
+        argv = role_argv(tmp_path, {**CONTRACT, **kw})
+        return profile_of(argv)["network"], flags(argv).get("features.network_proxy")
+    assert network() == ({"enabled": False}, None)
+    assert network(network=["pypi.org"]) == ({"enabled": True, "domains": {"pypi.org": "allow"}}, "true")
+    assert network(loopback=True) == ({"enabled": True, "domains": {}, "allow_local_binding": True}, "true")
+
+
+def test_a_codex_role_never_passes_sandbox_profile_or_the_bypass_and_keeps_the_plain_runs_flags(tmp_path):
+    argv = role_argv(tmp_path, model="gpt-6-sol")
+    plain = codex.command("gpt-6-sol", HOOK, tmp_path / "settings.json", cwd=str(tmp_path / "wt"))
+    for banned in ("--sandbox", "-s", "--profile", "-p", "--dangerously-bypass-approvals-and-sandbox",
+                   "--full-auto", "--yolo"):
+        assert banned not in argv
+    assert not any(a.startswith(("--sandbox=", "--profile=")) for a in argv)
+    assert argv[-1] == "--dangerously-bypass-hook-trust"
+    assert argv[:len(plain) - 2] == plain[:-2]  # model, update check, trusted folder and hooks exactly as a plain run
+    assert plain[-1] == "--dangerously-bypass-approvals-and-sandbox"  # a plain run is unchanged
+
+
+def test_a_codex_role_turns_off_every_mcp_server_in_one_table_and_apps_plugins_and_web_search(tmp_path, monkeypatch):
+    home = tmp_path / "codex"
+    home.mkdir()
+    (home / "config.toml").write_text('model = "x"\n[mcp_servers.exa]\ncommand = "exa"\n'
+                                      '[mcp_servers."a.b"]\ncommand = "ab"\n[mcp_servers."c d"]\ncommand = "cd"\n')
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    argv = role_argv(tmp_path)
+    for feature in ("plugins", "apps", "computer_use", "browser_use", "in_app_browser"):
+        assert any(f == "--disable" and v == feature for f, v in zip(argv, argv[1:]))
+    got = flags(argv)
+    assert got["web_search"] == '"disabled"'
+    assert [v for f, v in zip(argv, argv[1:]) if f == "-c" and v.startswith("mcp_servers")] == [
+        f"mcp_servers={got['mcp_servers']}"]  # one flag, never a dotted key
+    assert tomllib.loads(f"v = {got['mcp_servers']}")["v"] == {
+        "exa": {"enabled": False}, "a.b": {"enabled": False}, "c d": {"enabled": False}}
+
+
+def test_mcp_ids_none_without_a_config_skip_what_is_not_a_server_and_refuse_a_malformed_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "none"))
+    assert codex.mcp_ids() == []
+    home = tmp_path / "codex"
+    home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    (home / "config.toml").write_text('mcp_servers = "x"\n')
+    assert codex.mcp_ids() == []
+    (home / "config.toml").write_text('[mcp_servers]\nodd = 1\n[mcp_servers.exa]\ncommand = "exa"\n')
+    assert codex.mcp_ids() == ["exa"]
+    (home / "config.toml").write_text("[mcp_servers\n")
+    with pytest.raises(core.LaunchError, match="config.toml"):
+        codex.mcp_ids()
+    (home / "config.toml").write_bytes(b"\xff\xfe")
+    with pytest.raises(core.LaunchError, match="config.toml"):
+        codex.mcp_ids()
+
+
+@pytest.mark.parametrize("make", [lambda p: p.mkdir(), lambda p: p.write_text("x"), lambda p: p.symlink_to("/nowhere")])
+def test_a_codex_role_is_refused_in_a_worktree_that_ships_codex_settings(tmp_path, make):
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    make(wt / ".codex")
+    with pytest.raises(core.LaunchError, match=r"\.codex.*Codex settings"):
+        codex.write(HOOK, tmp_path / "settings.json", CONTRACT, cwd=str(wt))
+    assert not (tmp_path / "settings.json").exists()
+
+
+def test_a_codex_role_without_its_worktree_is_refused_and_a_plain_run_writes_nothing(tmp_path):
+    with pytest.raises(core.LaunchError, match="worktree"):
+        codex.write(HOOK, tmp_path / "s.json", CONTRACT)
+    codex.write(HOOK, tmp_path / "s.json", None)
+    codex.write(HOOK, tmp_path / "s.json", None, cwd=str(tmp_path))
+    assert not (tmp_path / "s.json").exists()

@@ -78,7 +78,7 @@ def launch_args(model: str, settings_path: Path, tools: list[str] | None = None)
             "--setting-sources", "", "--strict-mcp-config", "--tools", ",".join(tools)]
 
 
-def write(hook_cmd: list[str], settings, contract: dict | None = None) -> None:
+def write(hook_cmd: list[str], settings, contract: dict | None = None, cwd=None) -> None:
     """The pane's settings file: muster's hooks, plus a role's wall when contract is given."""
     chosen = role_settings(hook_cmd, contract) if contract is not None else hook_settings(hook_cmd)
     Path(settings).write_text(json.dumps(chosen, indent=2))

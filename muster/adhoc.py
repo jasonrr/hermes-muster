@@ -358,7 +358,7 @@ def relaunch(run, prepare_text):
         contract = role_prepare(run, rec["path"], git_dir) if run.get("role") else None
         prompt = prepare_text.rstrip() + "\n" + (role_footer(run, contract) if contract else footer(run))
         (directory / "brief.md").write_text(prompt)  # the audit copy of what the agent was told
-        core.adapter(core.kind_of(rec)).write(hook, rec["settings"], contract)
+        core.adapter(core.kind_of(rec)).write(hook, rec["settings"], contract, cwd=rec["path"])
         return prompt
 
     def known(git_dir):

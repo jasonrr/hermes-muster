@@ -291,6 +291,7 @@ def test_topics_are_off_by_default():
     ("model_tiers", ["sonnet="], "model_tiers"),
     ("model_tiers", ["sonnet=two words"], "model_tiers"),
     ("model_tiers", [7], "model_tiers"),
+    ("model_tiers", ["sonnet=a", "sonnet=b"], "model_tiers"),
 ])
 def test_require_rejects_bad_role_settings(key, value, match):
     config.settings.update(approver_login="me", repos=["o/a"], approver_id=7)
