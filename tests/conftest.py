@@ -47,7 +47,6 @@ def sandbox(tmp_path, monkeypatch):
         "gh_config_dir": str(bot), "notify_chat_id": "", "worktrees": str(tmp_path / "worktrees"),
     }.items():
         monkeypatch.setitem(config.settings, key, value)
-    monkeypatch.setattr(core, "_adapter", None)
     monkeypatch.setattr(orca, "ROOT", str(tmp_path / "orca-workspaces"))
     return tmp_path
 

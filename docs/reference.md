@@ -41,7 +41,7 @@ To read any card: `hermes kanban --board <board> show <card> --json`.
    `approver_login` with `approver_id`. A label applied or re-applied by anyone else refuses the issue.
    Each approving label event makes one ledger card, so re-applying the label later starts a new run.
 3. Muster creates a worktree (herdr's, Orca's or herdr-core's) on branch `<branch_prefix><issue number>`, cut from the base branch,
-   starts Claude Code in it, and submits the brief as its first prompt. Issue text never enters the brief:
+   starts the run's agent (Claude Code, Codex, pi or omp; `agent_kind`) in it, and submits the brief as its first prompt. Issue text never enters the brief:
    the builder reads the issue with `gh` and treats it as data.
    Muster installs no dependencies, in this route or the ad-hoc one. The brief's "Dependency setup" section
    makes setup the builder's job: it finds the repository's own setup, waits for a run already going in the
@@ -210,8 +210,10 @@ unless `workflow_prompt_file` replaces it:
 
 ### Questions and permission prompts
 
-The builder asks with Claude Code's AskUserQuestion tool, because a plain-text question pings no one.
-Each pane runs Claude Code hooks that call `hermes muster hook`. When a dialog waits for you, Muster opens
+A Claude Code builder asks with its AskUserQuestion tool, because a plain-text question pings no one. A Codex, pi or omp
+builder has no dialog muster can answer, so it asks by running `hook notification` with the question as a here-document.
+Each pane's hooks call `hermes muster hook`: Claude Code's settings file, Codex's `-c hooks.…` flags, or the extension
+that pi and omp load. When a dialog waits for you, Muster opens
 a wait card and records a decision request under `<data dir>/decisions/`, and the gateway shows it to you.
 Answer in chat or in the pane; the first answer wins.
 
@@ -395,8 +397,9 @@ Every instruction Muster gives an agent or a model is a file in [`prompts/`](../
 
 - **Shells out to** `gh`, `git`, `herdr`, `orca`, `hc` or `herdr-app`, `lsof` and `hermes`. **Reads** GitHub issues and timelines, the board's
   sqlite database (read-only), `$HERMES_HOME/.env` for the DM chat id, and the production notes.
-- **Writes** kanban cards, worktrees under `worktrees`, state and per-pane Claude Code hook settings under
-  `$HERMES_HOME/plugin-data/muster/`. Your global Claude Code config is not changed.
+- **Writes** kanban cards, worktrees under `worktrees`, state and per-pane hook settings under
+  `$HERMES_HOME/plugin-data/muster/` (Claude Code's settings file; Codex's hooks are command-line flags and pi and omp load
+  `muster/pi_events.ts`). Your global agent config is not changed.
 - **The builder is not sandboxed.** It is interactive, runs as you, and starts with
   `--permission-mode auto`, so it runs most tools without asking. Its brief forbids pushing to the base
   branch, merging, approving, deploying, force-pushing, editing `.github/`, CI, deployment config, secrets,

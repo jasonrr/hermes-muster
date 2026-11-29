@@ -122,12 +122,15 @@ def test_a_role_with_write_but_not_edit_writes_only_where_it_may():
     assert permissions["deny"] == ["WebFetch", "WebSearch", "Agent", "NotebookEdit", "Edit(//wt)", "Edit(//wt/**)"]
 
 
-ASK = "/Users/x/.local/bin/hermes muster hook --card t_1 notification < /tmp/muster-question.txt"
+ASK = "/Users/x/.local/bin/hermes muster hook --card t_1 notification <<'MUSTER_QUESTION'\nWhich file?\nMUSTER_QUESTION"
 
 
 @pytest.mark.parametrize("command, asked", [
     (ASK, True),
     ("/opt/bin/muster hook notification < /tmp/q.txt", True),
+    ("'/opt/a b/muster' hook --card t_1 notification <<'X'\nWhy?\nX", True),
+    ('"/opt/a b/muster" hook notification <<\'X\'\nWhy?\nX', True),
+    ("echo hi\nmuster hook notification <<'X'\nWhy?\nX", False),
     ("muster hook --card t_1 notification", True),
     ("muster hook notification 2>/dev/null < /tmp/q.txt", True),
     ("cd /wt && muster hook --card t_1 notification <q.txt; echo asked", True),

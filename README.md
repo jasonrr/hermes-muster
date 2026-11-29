@@ -20,8 +20,9 @@ The design favors repository-owned practice and a clear human-facing orchestrati
 opinion, not a claim that every project should work this way. See [why this design](docs/design.md) for
 the rationale, today's hybrid and the intended direction.
 
-Muster supports **Claude Code** only. Because each run is a plain terminal pane (herdr TUI, Orca or the Herdr app), other coding agents, or
-several side by side, could be added later; they are not supported today.
+Muster runs four agents: **Claude Code** (the default), **Codex**, **pi** and **omp**. Each run is a plain terminal pane (herdr TUI,
+Orca or the Herdr app) started with the `agent_kind` setting or `--agent`. Claude Code is the most complete; the others
+are in [Codex, pi and omp](docs/setup.md#codex-pi-and-omp).
 
 ## How a run goes
 

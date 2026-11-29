@@ -5,7 +5,7 @@ reason), so each runs `muster hook <event>` unchanged. They load per run from -c
 config, and run unattended only with --dangerously-bypass-hook-trust (measured 2026-11-29, codex 0.171). A plain run
 is unconfined, as a Claude run in auto mode: Codex's own sandbox keeps a worktree's git directory read-only and the
 network off, so a builder could not commit or push. The human's review of the pull request is the control. Codex has
-no ask dialog muster can answer, so it asks by `hook notification < <file>` (prompts/ask-the-human-plain.md).
+no ask dialog muster can answer, so it asks by `hook notification <<'MUSTER_QUESTION'` (prompts/ask-the-human-plain.md).
 """
 
 import json
@@ -16,7 +16,9 @@ DIALOG = False
 # Codex hook -> muster hook event, as claude.hook_settings maps Claude Code's. No SessionEnd: its reason is always
 # "other", so /new or /clear in the TUI would read as the end of the session; the host check ends a run whose pane
 # lost its agent (adhoc.reconcile, runs.issue_runs).
-HOOKS = {"UserPromptSubmit": "prompt", "PostToolUse": "prompt", "Stop": "stop", "PermissionRequest": "permission"}
+# No PermissionRequest either: a plain run bypasses approvals so it never fires, and registering it would replace the
+# user's own hook for the run.
+HOOKS = {"UserPromptSubmit": "prompt", "PostToolUse": "prompt", "Stop": "stop"}
 
 
 def write(hook_cmd, settings, contract=None):
@@ -29,11 +31,10 @@ def command(model, hook_cmd, settings, tools=None, cwd=None):
     Each -c value is TOML; a JSON string is a valid TOML basic string. Only the hook keys measured live are used."""
     argv = ["codex", *(["-m", model] if model else []), "-c", "check_for_update_on_startup=false"]
     if cwd:
-        argv += ["-c", f'projects={{{json.dumps(cwd)}={{trust_level="trusted"}}}}']
+        argv += ["-c", f'projects={{{json.dumps(cwd, ensure_ascii=False)}={{trust_level="trusted"}}}}']
     for name, event in HOOKS.items():
-        # || exit 0, as for Claude Code (claude.hook_settings): a failed permission hook leaves the decision to the pane.
-        line = shlex.join([*hook_cmd, event]) + (" || exit 0" if event == "permission" else "")
-        argv += ["-c", f'hooks.{name}=[{{hooks=[{{type="command",command={json.dumps(line)}}}]}}]']
+        line = shlex.join([*hook_cmd, event])
+        argv += ["-c", f'hooks.{name}=[{{hooks=[{{type="command",command={json.dumps(line, ensure_ascii=False)}}}]}}]']
     return [*argv, "--dangerously-bypass-hook-trust", "--dangerously-bypass-approvals-and-sandbox"]
 
 

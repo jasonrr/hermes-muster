@@ -1626,13 +1626,44 @@ def test_a_claude_design_approval_still_waits_for_its_question(world):
     assert state(rid)[0] == "executing" and world.prompts == [] and "typed" not in decisions.load(rid)["intent"]
 
 
-def test_an_interrupted_typed_verdict_is_finished_by_recover_without_a_second_send(world):
+def test_an_interrupted_typed_verdict_never_types_again_on_recovery(world):
+    reply = "Approve: the human approved Proposal v2 abc."
     rid = typed_design(world, {"action": "approve"})
-    decisions.transition(rid, ("answered",), "executing",
-                         intent={"reply": "Approve: the human approved Proposal v2 abc.", "action": "approve", "typed": True})
+    decisions.transition(rid, ("answered",), "executing", intent={"reply": reply, "action": "approve", "typed": True})
     decisions.recover(decisions.load(rid))
     decisions.recover(decisions.load(rid))
-    assert state(rid)[0] == "done" and world.prompts == ["Approve: the human approved Proposal v2 abc."]
+    status, outcome = state(rid)
+    assert status == "done" and outcome.startswith("⚠️ Needs attention\n") and "a retry is available below" in outcome
+    assert world.prompts == [] and len(retries(rid)) == 1
+
+
+def test_an_interrupted_typed_verdict_the_hook_saw_is_finished_as_delivered(world):
+    reply = "Approve: the human approved Proposal v2 abc."
+    rid = typed_design(world, {"action": "approve"})
+    decisions.transition(rid, ("answered",), "executing", intent={"reply": reply, "action": "approve", "typed": True})
+    launcher.prompt_seen(world.evidence, {"prompt": reply, "session_id": "s"})
+    decisions.recover(decisions.load(rid))
+    assert state(rid)[0] == "done" and state(rid)[1].startswith("✅ Approved") and world.prompts == [] and retries(rid) == []
+
+
+def test_a_typed_revision_to_a_busy_builder_is_what_the_retry_carries(world):
+    world.agent = {"agent_status": "working"}
+    rid = typed_design(world, {"action": "send-back", "text": "replace: use a dict"})
+    decisions.execute(rid)
+    [retry] = retries(rid)
+    assert retry["feedback"] == "use a dict"
+    world.agent = {"agent_status": "idle"}
+    decisions.transition(retry["id"], ("open",), "answered", answer={"action": "send-back"})
+    decisions.execute(retry["id"])
+    assert state(retry["id"])[0] == "done" and len(world.prompts) == 1 and "use a dict" in world.prompts[0]
+
+
+def test_a_typed_verdict_after_the_pane_answered_the_builder_is_not_typed(world):
+    rid = typed_design(world, {"action": "approve"})
+    launcher.prompt_seen(world.evidence, {"prompt": "Do it my way instead.", "session_id": "s"})
+    decisions.execute(rid)
+    assert state(rid) == ("failed", "Not delivered: the builder's question ended without it. Nothing was approved.")
+    assert world.prompts == [] and retries(rid) == []
 
 
 def test_a_verdict_the_hook_saw_is_delivered_even_when_a_newer_version_came_before_recover(world, monkeypatch):

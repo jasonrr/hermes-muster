@@ -1,6 +1,7 @@
 """events: agent hooks in a muster pane turn waits and endings into kanban events.
 
-Registered only by the pane's own --settings file (the run's adapter writes it: muster/claude.py write); a no-op in any checkout
+Registered only for the run's own pane: Claude Code's --settings file (muster/claude.py write), Codex's -c hook flags
+(muster/codex.py) or the extension pi and omp load with -e (muster/pi_events.ts); a no-op in any checkout
 without <git dir>/muster-card.json. The gateway notifier turns each block or completion into a
 Telegram ping for the human and a queued agent turn.
 

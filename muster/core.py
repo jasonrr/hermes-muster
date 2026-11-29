@@ -29,9 +29,6 @@ LINKS_PREFIX = "muster links:"
 REVIEW_CUE = config.prompt("design-review-cue")
 PROVENANCE = "Made by muster (hermes muster). The card id and pane are the provenance; see the card comments."
 
-_adapter = None  # a test may pin one adapter module
-
-
 def kind_of(rec):
     """The agent kind a launch record was planned with; a record from before agent kinds is Claude's."""
     return (rec or {}).get("kind") or "claude"
@@ -44,12 +41,12 @@ def adapter(kind):
     NAME=value pairs for the pane). No base class, as hosts/ and channels/."""
     if kind not in config.KINDS:
         raise config.ConfigError(f"muster: agent kind {kind!r} is not one of {', '.join(config.KINDS)}")
-    return _adapter or importlib.import_module(f"{__package__}.{kind}")
+    return importlib.import_module(f"{__package__}.{kind}")
 
 
 def ask_text(kind, hook):
     """A brief's "Asking the human" section: through the ask dialog muster answers, or, for an agent without one, by
-    running `hook notification < <file>` and waiting for the answer as its next prompt."""
+    running `hook notification <<'MUSTER_QUESTION'` and waiting for the answer as its next prompt."""
     if adapter(kind).DIALOG:
         return config.prompt("ask-the-human", hook=hook)
     return config.prompt("ask-the-human-plain", hook=hook)

@@ -1,5 +1,8 @@
 import json
+import os
 import shlex
+import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -51,6 +54,13 @@ def test_codex_trusts_the_runs_worktree_so_no_trust_dialog_blocks_the_launch():
         assert adapter.command("", HOOK, "/r/s.json", cwd="/a b/wt") == adapter.command("", HOOK, "/r/s.json")
 
 
+def test_codex_emoji_in_the_worktree_path_survives_as_toml():
+    cwd = "/a 😀/wt"
+    argv = codex.command("", HOOK, Path("/r/s.json"), cwd=cwd)
+    [value] = [v for f, v in zip(argv, argv[1:]) if f == "-c" and v.startswith("projects=")]
+    assert tomllib.loads(value) == {"projects": {cwd: {"trust_level": "trusted"}}}
+
+
 def test_codex_hooks_parse_as_toml_and_each_runs_muster_hook():
     argv = codex.command("gpt-6-sol", HOOK, Path("/r/s.json"))
     assert argv[:5] == ["codex", "-m", "gpt-6-sol", "-c", "check_for_update_on_startup=false"]
@@ -63,9 +73,8 @@ def test_codex_hooks_parse_as_toml_and_each_runs_muster_hook():
             [hooks[name]] = entry["hooks"]
     assert {name: h["type"] for name, h in hooks.items()} == dict.fromkeys(codex.HOOKS, "command")
     for name, event in codex.HOOKS.items():
-        assert shlex.split(hooks[name]["command"].removesuffix(" || exit 0")) == [*HOOK, event]
-    assert hooks["PermissionRequest"]["command"].endswith(" || exit 0")
-    assert set(codex.HOOKS) == {"UserPromptSubmit", "PostToolUse", "Stop", "PermissionRequest"}  # no SessionEnd
+        assert shlex.split(hooks[name]["command"]) == [*HOOK, event]
+    assert set(codex.HOOKS) == {"UserPromptSubmit", "PostToolUse", "Stop"}  # no SessionEnd, no PermissionRequest
     assert codex.command("", HOOK, Path("/r/s.json"))[1:3] == ["-c", "check_for_update_on_startup=false"]
     assert codex.env(HOOK) == []
 
@@ -81,10 +90,47 @@ def test_pi_and_omp_load_the_one_extension_and_carry_the_hook_as_env(adapter, tm
     assert not (tmp_path / "s.json").exists()
 
 
-def test_the_extension_maps_each_harness_event_to_a_muster_hook():
-    text = pi.EXTENSION.read_text()
-    for name in ("input", "before_agent_start", "tool_result", "agent_settled", "session_stop", "session_shutdown",
-                 "prompt", "stop", "session-end", "UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"):
-        assert f'"{name}"' in text, name
-    for snippet in ("process.env.MUSTER_HOOK", "TIMEOUT_MS = 30_000", 'e.reason === "quit"', "process.kill(-child.pid"):
-        assert snippet in text, snippet
+DRIVER = """
+const mod = await import(process.argv[2]);
+const handlers = {};
+mod.default({ on: (name, fn) => { handlers[name] = fn; } });
+const omp = process.env.MUSTER_AGENT === "omp";
+const ctx = { cwd: process.argv[3], sessionManager: { getSessionId: () => "sess1" }, agent: { kind: "main" } };
+await handlers[omp ? "before_agent_start" : "input"]({ prompt: "hello", text: "hello" }, ctx);
+await handlers.tool_result({ toolName: "bash", input: { command: "ls" } }, ctx);
+await handlers[omp ? "session_stop" : "agent_settled"]({ last_assistant_message: "done" }, ctx);
+await handlers.session_shutdown({ reason: "quit" }, ctx);
+await handlers.session_shutdown({ reason: "new" }, ctx);
+const sub = { ...ctx, agent: { kind: "sub" } };
+for (const fn of Object.values(handlers)) await fn({ prompt: "x", text: "x", reason: "quit" }, sub);
+"""
+
+
+def node_strips_types():
+    node = shutil.which("node")
+    if not node:
+        return None
+    out = subprocess.run([node, "--version"], capture_output=True, text=True).stdout.strip().lstrip("v").split(".")
+    return node if (int(out[0]), int(out[1])) >= (22, 6) else None
+
+
+@pytest.mark.skipif(node_strips_types() is None, reason="node is missing or too old to strip types")
+@pytest.mark.parametrize("agent", ["pi", "omp"])
+def test_the_extension_sends_each_harness_event_to_the_hook_in_claudes_shape(agent, tmp_path):
+    out = tmp_path / "out.txt"
+    hook = tmp_path / "hook.sh"
+    hook.write_text('#!/bin/sh\nprintf "%s %s\\n" "$1" "$(cat)" >> "$OUT"\n')
+    hook.chmod(0o755)
+    (tmp_path / "driver.mjs").write_text(DRIVER)
+    subprocess.run([node_strips_types(), "--experimental-strip-types", str(tmp_path / "driver.mjs"), str(pi.EXTENSION),
+                    str(tmp_path)], check=True, timeout=60, capture_output=True,
+                   env={**os.environ, "MUSTER_HOOK": str(hook), "MUSTER_AGENT": agent, "OUT": str(out)})
+    sent = [(line.split(" ", 1)[0], json.loads(line.split(" ", 1)[1])) for line in out.read_text().splitlines()]
+    base = {"session_id": "sess1", "cwd": str(tmp_path)}
+    assert sent == [  # nothing from the subagent's context at the end
+        ("prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "hello", **base}),
+        ("prompt", {"hook_event_name": "PostToolUse", "tool_name": "bash", "tool_input": {"command": "ls"}, **base}),
+        ("stop", {"hook_event_name": "Stop", "last_assistant_message": "done", **base}),
+        ("session-end", {"hook_event_name": "SessionEnd", "reason": "quit", **base}),
+        ("session-end", {"hook_event_name": "SessionEnd", "reason": "quit" if agent == "omp" else "clear", **base}),
+    ]

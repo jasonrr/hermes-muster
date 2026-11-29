@@ -194,6 +194,21 @@ def seen(directory, sha):
     return seen_at(directory, sha) is not None
 
 
+def other_prompt_since(directory, at, sha):
+    """True when the hook saw a prompt at or after `at` (epoch seconds) that is not the one with this sha256."""
+    path = Path(directory) / "prompt-seen.jsonl"
+    if not path.is_file():
+        return False
+    for line in path.read_text().splitlines():
+        try:
+            record = json.loads(line)
+            if record.get("at", 0) >= at and sha not in (record.get("sha256"), record.get("inner")):
+                return True
+        except (ValueError, AttributeError):
+            continue
+    return False
+
+
 def seen_at(directory, sha):
     """When the UserPromptSubmit hook first saw this prompt (its record's `at`), or None."""
     path = Path(directory) / "prompt-seen.jsonl"

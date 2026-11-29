@@ -32,7 +32,6 @@ Muster does, start with the [README](../README.md).
            approver_id: 123456      # gh api user --jq .id
            repos: ["you/app", "you/site=/srv/site"]
            board: muster
-           agent_model: opus
    ```
 
    For Slack, also set the [Slack settings](channels.md#slack-setup).
@@ -133,10 +132,11 @@ or malformed.
 ### Codex, pi and omp
 
 - **Start.** Codex gets muster's hooks as `-c hooks.…` flags on top of your own config, plus `--dangerously-bypass-hook-trust` and `--dangerously-bypass-approvals-and-sandbox`. It also gets the run's worktree marked trusted on its command line (`-c projects={"<worktree>"={trust_level="trusted"}}`), because Codex otherwise shows a "Trust this folder?" dialog in a new worktree. pi and omp get `-e <checkout>/muster/pi_events.ts`, so muster must be an editable install, as for prompts.
-- **Hooks.** Because of `--dangerously-bypass-hook-trust`, hooks checked into the repository (`.codex/` in the worktree) also run without Codex asking you to trust them. Muster's `-c` hooks replace your own Codex hooks for UserPromptSubmit, PostToolUse, Stop and PermissionRequest for that run; your hooks for other events still run.
+- **Trust.** Starting Codex with the worktree trusted lets the repository's own Codex settings and hooks apply to that run.
+- **Hooks.** Because of `--dangerously-bypass-hook-trust`, hooks checked into the repository (`.codex/` in the worktree) also run without Codex asking you to trust them. Muster's `-c` hooks replace your own Codex hooks for UserPromptSubmit, PostToolUse and Stop for that run; your hooks for other events still run.
 - **Your setup.** Your own config, extensions and login load, as Claude Code's do.
 - **Unconfined.** A plain run on these kinds is unconfined (Codex's own sandbox would stop a commit and a push). Your review of the pull request is the control.
-- **Questions.** Codex has a question UI of its own that muster cannot see or answer, so a Codex, pi or omp agent asks by writing the question to a file and running `hook notification < <file>`. The question shows as a waiting card, and the answer is typed into the pane, by you or by your Hermes agent when you ask it to send it. A design approval or revision from the channel is typed into the pane by muster; if the agent is busy, the card says so and offers the same choice again.
+- **Questions.** Codex has a question UI of its own that muster cannot see or answer, so a Codex, pi or omp agent asks by running `hook notification` with the question as a here-document. The question shows as a waiting card, and the answer is typed into the pane, by you or by your Hermes agent when you ask it to send it. A design approval or revision from the channel is typed into the pane by muster; if the agent is busy, the card says so and offers the same choice again.
 - **Session end.** Codex reports no session end muster can tell from `/new` or `/clear`, so muster registers none: a Codex run whose pane no longer runs Codex is ended by the next flush.
 - **No permission bridge** for these kinds.
 - **Hosts.** herdr TUI, herdr-core and Orca can host them, Orca untested live.

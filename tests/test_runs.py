@@ -1345,7 +1345,7 @@ def test_standalone_a_logged_out_run_shows_under_blocked_in_decisions_list(stand
     assert ledger.load(config.settings["board"], card)["status"] == "ready"
 
 
-ASKED = f"/bin/muster hook --card {CARD} notification < /tmp/muster-question.txt"
+ASKED = f"/bin/muster hook --card {CARD} notification <<'MUSTER_QUESTION'\nWhich file name?\nMUSTER_QUESTION"
 
 
 @pytest.mark.parametrize("kind, kept", [("codex", True), ("claude", False)])

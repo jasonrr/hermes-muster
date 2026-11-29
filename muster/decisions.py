@@ -745,7 +745,7 @@ def _stale(req):
     return False
 
 
-def _type_design(req):
+def _type_design(req, recovering=False):
     """The reply for an agent without an ask dialog (Codex, pi, omp): it asked by `hook notification` and stopped, so
     the reply is typed into its pane as its next prompt (type_prompt, as a send-back), and that prompt's hook closes
     the wait card the notification opened. A busy or gone agent is not the end: as _retry, an open copy of the request
@@ -754,17 +754,26 @@ def _type_design(req):
     if not run.get("evidence_dir"):
         fail(req["id"], f"This run predates delivery evidence; answer in the pane. {words(req)[1]}")
         return
-    if launcher.seen(run["evidence_dir"], hashlib.sha256(req["intent"]["reply"].encode()).hexdigest()):
+    sha = hashlib.sha256(req["intent"]["reply"].encode()).hexdigest()
+    if launcher.seen(run["evidence_dir"], sha):
         _design_done(req)  # already delivered: a newer version since does not undo it
         return
     if _stale(req):
         return
-    why = type_prompt(req["id"], run, req["intent"]["reply"])
+    if launcher.other_prompt_since(run["evidence_dir"], int(req["created_at"]), sha):
+        # the builder was answered in the pane since the request: never type a verdict for a design already redirected
+        fail(req["id"], f"Not delivered: the builder's question ended without it. {words(req)[1]}")
+        return
+    # a recovery cannot know whether the reply was typed before muster died: it never types again, it offers the retry
+    why = "Interrupted: delivery could not be confirmed" if recovering else type_prompt(req["id"], run, req["intent"]["reply"])
     if not why:
         _design_done(req)
         return
     if not [r for r in for_ledger(req["ledger"], "design") if r.get("retry_of") == req["id"]]:
-        create("design", req["ledger"], retry_of=req["id"], **{k: req[k] for k in DESIGN_FIELDS if k in req})
+        # the retry carries the revisions as the human amended them (resolved), as _retry does for a build send-back
+        fields = {k: req[k] for k in DESIGN_FIELDS if k in req}
+        fields["feedback"] = req.get("resolved") or fields.get("feedback")
+        create("design", req["ledger"], retry_of=req["id"], **fields)
     transition(req["id"], ("executing",), "done",
                outcome=f"⚠️ Needs attention\n{why}; a retry is available below. {words(req)[1]}")
 
@@ -1056,7 +1065,10 @@ def _send(req, boot):
 def _recover(req):
     rid, answer = req["id"], req.get("answer") or {}
     if req["kind"] == "design":
-        (_type_design if (req.get("intent") or {}).get("typed") else _answer_approval)(req)
+        if (req.get("intent") or {}).get("typed"):
+            _type_design(req, recovering=True)
+        else:
+            _answer_approval(req)
     elif req["kind"] == "build" and ("text" in answer or answer.get("action") == "send-back"):
         _feedback_from_build(req)
     elif req["kind"] == "build":

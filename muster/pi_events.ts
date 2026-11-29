@@ -45,6 +45,8 @@ export default function (pi: any) {
     const on = (name: string, run: (e: any, ctx: any) => Promise<void>) => {
       try {
         pi.on(name, async (e: any, ctx: any) => {
+          // omp binds extensions again in every subagent; only the main agent speaks for the run.
+          if (ctx?.agent?.kind === "sub") return;
           try {
             await run(e ?? {}, ctx);
           } catch {}
