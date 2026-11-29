@@ -7,6 +7,7 @@ reads only the clone's own config. Every step reads state first, so a replayed f
 
 import json
 import os
+import re
 from pathlib import Path
 
 from . import config, core, runs
@@ -94,17 +95,65 @@ def stage(run):
         raise core.LaunchError(f"a nested git repository cannot be published: {nested[0][:200]}")
 
 
-def publish(run):
+def head(run):
+    return core.run([*git_of(run), "rev-parse", "HEAD"], env=repo_only_env()).strip()
+
+
+def discard(run):
+    """Drop what a commit would have taken (a skipped task's files). Untracked-at-launch paths are never staged, so
+    they survive. guard first, as every muster git command on a role worktree."""
+    guard(run)
+    stage(run)
+    core.run([*git_of(run), "reset", "-q", "--hard", "HEAD"], env=repo_only_env())
+
+
+def publish(run, message=None, draft=False, pr_body=None):
     git = git_of(run)
     if core.run([*git, "diff", "--cached", "--name-only"], env=repo_only_env()).strip():
         # The author is the operator's, read from their own config; the commit itself reads only the clone's.
         name = core.run(["git", "-C", run["clone"], "config", "user.name"]).strip()
         email = core.run(["git", "-C", run["clone"], "config", "user.email"]).strip()
         core.run([*git, "-c", f"user.name={name}", "-c", f"user.email={email}", "commit", "-q", "--no-verify",
-                  "-m", run["title"]], env=repo_only_env())
+                  "-m", message or run["title"]], env=repo_only_env())
     if core.run([*git, "rev-list", "--count", f"origin/{run['base']}..HEAD"], env=repo_only_env()).strip() == "0":
         raise core.LaunchError(f"the {run['role']} changed nothing: there is nothing to publish")
     core.run([*git, *HELPER, "push", "origin", f"HEAD:refs/heads/{run['branch']}"], env=bot_env())
     if not open_prs(run):
         core.run(["gh", "pr", "create", "-R", run["repo"], "--head", run["branch"], "--base", run["base"],
-                  "--title", run["title"], "--body", body(run)], env=bot_env())
+                  "--title", run["title"], "--body", pr_body if pr_body is not None else body(run),
+                  *(["--draft"] if draft else [])], env=bot_env())
+
+
+def pr_url(run):
+    """The url of the branch's one open pull request."""
+    return next((pr["url"] for pr in open_prs(run) if pr["state"] == "OPEN"), None)
+
+
+def view(run, fields):
+    """(url, gh pr view json) of the open pull request."""
+    url = pr_url(run)
+    if url is None:
+        raise core.LaunchError("the run has no open pull request")
+    return url, json.loads(core.run(["gh", "pr", "view", url, "-R", run["repo"], "--json", fields], env=bot_env()))
+
+
+def set_body(run, text):
+    url, now = view(run, "body,isDraft")
+    if now["body"] != text:
+        core.run(["gh", "pr", "edit", url, "-R", run["repo"], "--body", text], env=bot_env())
+
+
+def comment(run, text, marker):
+    """Post once per marker: a replay reads the comments back first."""
+    if not re.fullmatch(r"[a-z0-9-]+", marker):
+        raise core.LaunchError(f"bad comment marker: {marker[:50]}")
+    line = f"<!-- muster:{marker} -->"
+    url, now = view(run, "comments")
+    if not any(line in c["body"] for c in now["comments"]):
+        core.run(["gh", "pr", "comment", url, "-R", run["repo"], "--body", f"{text}\n\n{line}"], env=bot_env())
+
+
+def ready(run):
+    url, now = view(run, "body,isDraft")
+    if now["isDraft"]:
+        core.run(["gh", "pr", "ready", url, "-R", run["repo"]], env=bot_env())
