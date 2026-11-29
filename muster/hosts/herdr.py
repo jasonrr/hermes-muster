@@ -94,6 +94,9 @@ def start_agent(name, kind, pane_id, argv, env, clean=False):
     """env: unused (the tab already carries it). herdr returns once the agent is idle-ready. herdr types kind itself (--kind is its
     canonical executable), so argv's program word is dropped, and when clean that shell is first replaced by CLEAN_SHELL under `env -i` (hosts.clean_env),
     and herdr still detects the agent there (checked 2026-11-28, herdr 0.9.5)."""
+    if argv[0].rsplit("/", 1)[-1] != kind:
+        raise core.CommandError(f"herdr: the herdr host starts {kind} itself and cannot start it through a wrapper "
+                                f"({' '.join(argv)[:80]})")
     if clean:
         now = foreground(pane_id)
         if now is None:  # never start a role's Claude in a shell that may still carry everything

@@ -407,6 +407,13 @@ def test_a_clean_start_types_nothing_into_a_pane_whose_claude_is_already_booting
     assert [argv[1:3] for argv in ran if argv[1:3] != ["pane", "process-info"]] == [["agent", "start"]]
 
 
+def test_herdr_starts_the_kind_itself_and_refuses_a_wrapper(monkeypatch):
+    ran = herdr_with(monkeypatch, {})
+    with pytest.raises(core.CommandError, match="herdr host starts pi itself.*wrapper"):
+        herdr.start_agent("run-x", "pi", "w1:p1", ["srt", "--settings", "x.json", "--", "pi"], [])
+    assert ran == []
+
+
 @pytest.mark.parametrize("reply", [{}, {"process_info": {"foreground_processes": []}}])
 def test_a_clean_start_refuses_a_pane_herdr_cannot_describe(monkeypatch, reply):
     ran = herdr_with(monkeypatch, reply)

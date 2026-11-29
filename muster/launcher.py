@@ -122,6 +122,9 @@ def base_of(clone, configured=None):
 
 def plan(owner, repo, clone, branch, base, label, name, model, settings, tab, env=(), kind=None):
     """A new launch record. Nothing outside the caller's record changes."""
+    kind = kind or config.settings["agent_kind"]
+    if kind not in config.KINDS:
+        raise LaunchFailure("refused", f"agent kind {kind!r} is not one of {', '.join(config.KINDS)}")
     if not AGENT_NAME.fullmatch(name):
         raise LaunchFailure("refused", f"agent name {name!r} is not [a-z][a-z0-9_-]{{0,31}}")
     # git's own rule, run locally: a pure check, so not through the run() seam.
@@ -133,7 +136,7 @@ def plan(owner, repo, clone, branch, base, label, name, model, settings, tab, en
             "base": base, "path": worktree_path(clone, branch), "planned": worktree_path(clone, branch), "label": label, "name": name, "model": model,
             "settings": str(settings), "tab": tab, "env": list(env), "step": None, "workspace": None,
             "pane": None, "prompt": None, "evidence": [], "host": config.settings["host"],
-            "kind": kind or config.settings["agent_kind"]}
+            "kind": kind}
 
 
 def note(rec, what):

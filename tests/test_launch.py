@@ -382,6 +382,11 @@ def test_is_ours_matches_the_records_kind_name_and_checkout():
     assert not launcher.is_ours({"agent": "codex", "name": "n"}, rec)
 
 
+def test_an_unknown_kind_fails_at_plan_time(world):
+    with pytest.raises(launcher.LaunchFailure, match="not one of claude, codex, pi, omp"):
+        launcher.plan("t", "o/r", world.clone, "fix/x", "main", "l", "run-x", "opus", "/s", "run", kind="gemini")
+
+
 def test_a_busy_live_agent_that_never_got_the_brief_is_not_prompted(world):
     path, _ = world.worktree(world.clone, "fix/x", owner="t_card")
     workspace = world.worktrees[path]["workspace"]

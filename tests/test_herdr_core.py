@@ -173,6 +173,11 @@ def test_the_kind_is_found_anywhere_in_the_foreground_argv():
     (["less", "codex"], "codex", False),
     (["node", "/x/server.js", "pi"], "pi", False),
     ([], "pi", False),
+    (["git", "log", "--", "pi"], "pi", False),
+    (["rm", "--", "codex"], "codex", False),
+    (["cat", "--", "omp"], "omp", False),
+    (["srt", "--settings", "x.json", "--", "omp"], "omp", True),
+    (["/Users/Jane Doe/bin/codex", "-c", "x=1"], "codex", True),
 ])
 def test_runs_names_the_agent_only_as_program_script_or_wrapped_command(argv, kind, agent):
     assert hosts.runs(argv, kind) is agent

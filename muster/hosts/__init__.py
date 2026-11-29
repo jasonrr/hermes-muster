@@ -144,12 +144,14 @@ INTERPRETERS = re.compile(r"node|bun|python[0-9.]*")  # programs that run an age
 def runs(argv, kind):
     """True when a command is kind's agent: its program is kind (`claude …`, `/opt/homebrew/bin/codex …`); or its
     program is an interpreter whose script is kind or a script named for it (`node /opt/homebrew/bin/pi`,
-    `bun …/omp.js`); or the word right after a literal `--` is kind (a wrapper: `node …/srt --settings x.json -- pi …`).
-    Any other word is an argument (`vim pi`, `ssh pi`, `git log codex`), never the agent."""
+    `bun …/omp.js`); or, for an interpreter or `srt`, the word right after a literal `--` is kind (a wrapper:
+    `node …/srt --settings x.json -- pi …`). Any other word is an argument (`vim pi`, `git log -- codex`), never the agent."""
     if not argv:
         return False
-    if program(argv[0]) == kind:
+    first = argv[0].rsplit("/", 1)[-1]  # not program(): a path may hold a space
+    if first == kind:
         return True
-    if INTERPRETERS.fullmatch(program(argv[0])) and len(argv) > 1 and program(argv[1]).split(".", 1)[0] == kind:
+    if INTERPRETERS.fullmatch(first) and len(argv) > 1 and program(argv[1]).split(".", 1)[0] == kind:
         return True
-    return any(word == "--" and i + 1 < len(argv) and program(argv[i + 1]) == kind for i, word in enumerate(argv))
+    return (INTERPRETERS.fullmatch(first) or first == "srt") and any(
+        word == "--" and i + 1 < len(argv) and program(argv[i + 1]) == kind for i, word in enumerate(argv))
