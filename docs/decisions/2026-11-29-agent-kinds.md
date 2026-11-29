@@ -105,3 +105,4 @@ Each ends with a live run on herdr-core against a throwaway repo, from a separat
 ## Deviations
 - T1 commit 8aaa225 — deviation: none (an unused import removed from muster/claude.py) — parked: none
 - T2 commit 6f6afb1 + e52672d — deviation: review fixes in e52672d: the word after `--` counts as the agent only after an interpreter or srt; a program path with a space is recognised; the herdr host refuses a wrapped command line; an unknown kind fails in launcher.plan — parked: none
+- T3 commit f0d8a8e + 2f39dcc — deviation: review fixes and one live finding in 2f39dcc: adapters take the worktree path (cwd) so Codex is started with the folder already trusted, since its trust dialog blocked the first live launch; the Codex gone-agent check skips a run with an open wait; a role on another kind is refused before the plan or design file is read — parked: none
