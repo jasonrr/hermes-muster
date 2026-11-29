@@ -39,6 +39,8 @@ def git(monkeypatch):
             return ""
         if argv[0] == "git" and "rev-list" in argv:
             return state["ahead"]
+        if argv[0] == "git" and "status" in argv:
+            return state.get("status", "")
         if argv[0] == "git":
             return ""
         if argv[:3] == ["gh", "pr", "list"]:
@@ -88,7 +90,8 @@ def test_stage_adds_everything_when_nothing_was_untracked_at_launch(git):
 
 
 def test_stage_leaves_out_what_was_untracked_before_the_agent_started(git):
-    core.save_json(runs.run_dir("t_r1") / "untracked.json", ["?? .venv/", "?? node_modules/", "?? odd name"])
+    core.save_json(runs.run_dir("t_r1") / "untracked.json", ["?? .venv/", "?? node_modules/", "?? odd name", "?? gone/"])
+    git["status"] = "?? .venv/\0?? node_modules/\0?? odd name\0?? new.py\0"  # gone/: ignored or deleted since
     publish.stage(RUN)
     [add] = argvs(git, "add")
     assert add["argv"] == [*GIT, "add", "-A", "--", ":/", ":(exclude,top,literal).venv",
@@ -291,6 +294,20 @@ def test_what_the_verify_command_leaves_untracked_is_never_published(tmp_path):
     publish.exclude_untracked(run)
     publish.stage(run)  # a replayed finish
     assert sh(*publish.git_of(run), "diff", "--cached", "--name-only", cwd=tmp_path).split() == ["new.py"]
+
+
+def test_a_left_out_path_the_repo_now_ignores_does_not_break_staging(tmp_path):
+    """Seen live 2026-11-28: the check wrote __pycache__/ (left out), then a coder added it to .gitignore, and git
+    refused the whole stage because the exclude pathspec named an ignored path."""
+    run = real_tree(tmp_path)
+    tree = Path(run["worktree"])
+    (tree / "__pycache__").mkdir()
+    (tree / "__pycache__" / "x.pyc").write_text("bytes\n")
+    publish.exclude_untracked(run)
+    (tree / ".gitignore").write_text("__pycache__/\n")
+    (tree / "new.py").write_text("y = 2\n")
+    publish.stage(run)
+    assert sorted(sh(*publish.git_of(run), "diff", "--cached", "--name-only", cwd=tmp_path).split()) == [".gitignore", "new.py"]
 
 
 def test_discard_drops_changes_and_new_files_but_not_what_was_untracked_before(tmp_path):

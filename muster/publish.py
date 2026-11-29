@@ -80,6 +80,13 @@ def stage(run):
     git = git_of(run)
     listed = runs.run_dir(run["card"]) / "untracked.json"
     before = json.loads(listed.read_text()) if listed.is_file() else []
+    if before:
+        # Only what is still untracked is named: git refuses the whole add when an exclude names a path the repo
+        # ignores by now (the check wrote __pycache__/, then a coder added it to .gitignore; seen live 2026-11-28).
+        # An ignored path is not staged anyway.
+        now = set(untracked(core.run([*git, "status", "--porcelain", "-z", "--untracked-files=normal"],
+                                     env=repo_only_env())))
+        before = [line for line in before if line in now]
     skip = [f":(exclude,top,literal){line[3:].rstrip('/')}" for line in before]
     try:
         core.run([*git, "add", "-A", *(["--", ":/", *skip] if skip else [])], env=repo_only_env())
