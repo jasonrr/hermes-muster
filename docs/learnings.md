@@ -251,6 +251,12 @@
 - `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` in a session's settings `env` forces the permission mode back to default (Claude Code 2.1.332 prints "Permission mode forced to default" only on stderr), and the Bash tool then lost `GIT_CONFIG_GLOBAL` → an interactive role pane prompted and paged the human, and `claude -p` (where a prompt silently becomes a denial) hid it from the live test. Pair `dontAsk` with `permissions.denyInsteadOfPrompting` and assert the warning is absent.
 - In `dontAsk`, Claude Code refuses Bash commands its safety check flags (long compound commands, ones setting `PYTHONPATH`), even inside an allowed sandbox path, and `claude -p` probes with short commands all pass → a role whose only write path is the shell can fail on how the model phrases one command; test roles with a real interactive pane, not only `-p`.
 
+## role-pane-path-and-dialog (2026-11-28)
+
+- The operator's shell PATH held another project's `.venv/bin` (`python`, `pyright-langserver`) inside the home folder → in a role pane `python` resolved there and was unreadable behind the wall, and the language server on PATH is what made Claude Code offer its pyright plugin. Look at what the pane's inherited PATH actually resolves before blaming the wall or the prompt.
+- Putting the worktree's tool folders on the pane's own PATH also changes how the pane finds `claude` → a repo whose dependencies ship `node_modules/.bin/claude` would start that binary, unsandboxed. Change the PATH of the agent's commands only (Claude Code's `CLAUDE_ENV_FILE`), never the PATH that launches the agent.
+- A role-only `CLAUDE_CONFIG_DIR` looked like the way to give roles their own Claude Code config, but the macOS Keychain sign-in belongs to the default config folder → `claude -p` there answers "Not logged in". Probe sign-in before designing around a separate config folder.
+
 ## role-clean-env (2026-11-28)
 
 - On herdr-core a variable exported in the shell that runs `muster launch` never reaches the pane even without `env -i` (hc starts its own login shell; a probe terminal showed `MUSTER_MARKER` absent), while what the operator's rc files export does (`OPENAI_API_KEY` set in a plain hc shell) → a live "marker" check for env leaks must look at names the pane's own shell exports, not one set in the launching shell, or it passes before the fix too.
