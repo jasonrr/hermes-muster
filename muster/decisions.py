@@ -422,6 +422,27 @@ PIN = re.compile(r"v(\d+):([0-9a-f]{12})")
 FEEDBACK_MAX = 1500  # characters: Send back's text leads the message, so the human sees all of it before a tap
 
 
+def design_card(run, n, choice, feedback, reason):
+    """The card fields of a design request (actions, choices, recommended, hints, questions) for the coordinator's
+    choice (approve | revise | judgment) and the revisions its send-back sends."""
+    chosen = DESIGN_CHOICE[choice]
+    order = [chosen] + [a for a in DESIGN_LABELS if a != chosen] if chosen else list(DESIGN_LABELS)
+    labels = {**{a: label.format(n=n) for a, label in DESIGN_LABELS.items()},
+              **({"send-back": DESIGN_SEND_BACK} if feedback else {})}
+    hints = {"approve": "sends your approval to the builder, which then implements it. You review the pull request "
+                        "before anything merges.",
+             "send-back": "sends the revisions above to the builder." if feedback
+             else "type them below; they go to the builder.",
+             "nothing": "the builder keeps waiting."}
+    # the revisions a tap sends come first, whole (FEEDBACK_MAX); a long card cuts only the reason, whole above it
+    text = card(f"🟡 Design v{n} · {short(run)}", DESIGN_LEADS[choice].format(who=who()), feedback, reason,
+                sending=choice == "revise", what="revisions")
+    return {"actions": order, "choices": [[labels[a] for a in order]], "recommended": chosen,
+            "hints": [f"• {labels[a]}: {hints[a]}" for a in order],
+            "questions": [{"text": text, "header": "Design", "multi": False,
+                           "options": [{"label": labels[a], "description": ""} for a in order]}]}
+
+
 def recommend_design(args):
     """`hermes muster recommend-design`: print the id of the open `design` request, or the refusal on stderr and 1.
 
@@ -466,23 +487,8 @@ def recommend_design(args):
     except (ValueError, OSError, core.CommandError) as caught:
         print(f"recommend-design: {caught}", file=sys.stderr)
         return 1
-    chosen, n = DESIGN_CHOICE[args.choice], pin["version"]
-    order = [chosen] + [a for a in DESIGN_LABELS if a != chosen] if chosen else list(DESIGN_LABELS)
-    labels = {**{a: label.format(n=n) for a, label in DESIGN_LABELS.items()},
-              **({"send-back": DESIGN_SEND_BACK} if feedback else {})}
-    hints = {"approve": "sends your approval to the builder, which then implements it. You review the pull request "
-                        "before anything merges.",
-             "send-back": "sends the revisions above to the builder." if feedback
-             else "type them below; they go to the builder.",
-             "nothing": "the builder keeps waiting."}
-    # the revisions a tap sends come first, whole (FEEDBACK_MAX); a long card cuts only the reason, whole above it
-    text = card(f"🟡 Design v{n} · {short(run)}", DESIGN_LEADS[args.choice].format(who=who()), feedback,
-                summary or review, sending=args.choice == "revise", what="revisions")
     req = create("design", args.ledger, run=run, proposal=pin, review=review, summary=summary, feedback=feedback,
-                 wait=None, actions=order, choices=[[labels[a] for a in order]], recommended=chosen,
-                 hints=[f"• {labels[a]}: {hints[a]}" for a in order],
-                 questions=[{"text": text, "header": "Design", "multi": False,
-                             "options": [{"label": labels[a], "description": ""} for a in order]}])
+                 wait=None, **design_card(run, pin["version"], args.choice, feedback, summary or review))
     stale_others(args.ledger, ("design",), req["id"], "superseded by a newer design review")
     progress.touch(args.ledger, "recommended")
     print(req["id"])
@@ -760,8 +766,11 @@ def _type_design(req, recovering=False):
         return
     if _stale(req):
         return
-    if launcher.other_prompt_since(run["evidence_dir"], int(req["created_at"]), sha):
-        # the builder was answered in the pane since the request: never type a verdict for a design already redirected
+    saved = events.proposals(req["ledger"]) / f"v{req['proposal']['version']}.md"
+    since = int(saved.stat().st_mtime) if saved.is_file() else int(req["created_at"])
+    if launcher.other_prompt_since(run["evidence_dir"], since, sha):
+        # the builder was answered in the pane since it proposed this version (even before the review made this
+        # request): never type a verdict for a design already redirected
         fail(req["id"], f"Not delivered: the builder's question ended without it. {words(req)[1]}")
         return
     # a recovery cannot know whether the reply was typed before muster died: it never types again, it offers the retry
@@ -772,7 +781,9 @@ def _type_design(req, recovering=False):
     if not [r for r in for_ledger(req["ledger"], "design") if r.get("retry_of") == req["id"]]:
         # the retry carries the revisions as the human amended them (resolved), as _retry does for a build send-back
         fields = {k: req[k] for k in DESIGN_FIELDS if k in req}
-        fields["feedback"] = req.get("resolved") or fields.get("feedback")
+        if req.get("resolved"):  # the card shows, and the retry sends, the revisions as amended
+            fields.update(feedback=req["resolved"], **design_card(
+                req["run"], req["proposal"]["version"], "revise", req["resolved"], req.get("summary") or req.get("review")))
         create("design", req["ledger"], retry_of=req["id"], **fields)
     transition(req["id"], ("executing",), "done",
                outcome=f"⚠️ Needs attention\n{why}; a retry is available below. {words(req)[1]}")

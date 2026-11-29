@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import os
 import re
 import threading
+import time
 
 import pytest
 
@@ -1652,10 +1654,48 @@ def test_a_typed_revision_to_a_busy_builder_is_what_the_retry_carries(world):
     decisions.execute(rid)
     [retry] = retries(rid)
     assert retry["feedback"] == "use a dict"
+    text = retry["questions"][0]["text"]
+    assert "use a dict" in text and "Use a list." not in text
     world.agent = {"agent_status": "idle"}
     decisions.transition(retry["id"], ("open",), "answered", answer={"action": "send-back"})
     decisions.execute(retry["id"])
     assert state(retry["id"])[0] == "done" and len(world.prompts) == 1 and "use a dict" in world.prompts[0]
+    assert "use a dict" in world.prompts[0] and "Use a list." not in world.prompts[0]
+
+
+def stamp(ledger, version, at):
+    path = events.proposals(ledger) / f"v{version}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"v{version}")
+    os.utime(path, (at, at))
+
+
+def test_a_pane_answer_before_the_review_request_existed_stops_the_typed_verdict(world):
+    now = int(time.time())
+    stamp("t_1", 2, now - 100)  # the builder proposed v2, then the human typed their own answer in the pane
+    rid = typed_design(world, {"action": "approve"})
+    launcher.prompt_seen(world.evidence, {"prompt": "do it my way", "session_id": "s"})
+    decisions.update(rid, created_at=now + 100)  # the review request came after that prompt
+    decisions.execute(rid)
+    assert state(rid) == ("failed", "Not delivered: the builder's question ended without it. Nothing was approved.")
+    assert world.prompts == []
+
+
+def test_a_typed_verdict_with_no_prompt_since_the_proposal_is_typed(world):
+    stamp("t_1", 2, int(time.time()) - 100)
+    rid = typed_design(world, {"action": "approve"})
+    decisions.execute(rid)
+    assert state(rid)[0] == "done" and len(world.prompts) == 1
+
+
+def test_a_second_round_verdict_is_typed_after_the_earlier_revise_prompt(world):
+    now = int(time.time())
+    launcher.prompt_seen(world.evidence, {"prompt": "Revise: the human asked for changes to Proposal v1 xyz.",
+                                          "session_id": "s"})
+    stamp("t_1", 2, now + 50)  # v2 came after that revise prompt
+    rid = typed_design(world, {"action": "approve"})
+    decisions.execute(rid)
+    assert state(rid)[0] == "done" and len(world.prompts) == 1
 
 
 def test_a_typed_verdict_after_the_pane_answered_the_builder_is_not_typed(world):
