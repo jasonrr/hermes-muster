@@ -43,6 +43,7 @@ class World:
         self.start, self.prompt = "ready", "working"
         self.submitted, self.on_submit, self.calls = [], None, []
         self.clean_shells = set()  # panes whose shell a role run replaced
+        self.on_base = set()  # paths git cat-file -e finds on the base (adhoc.launch_run's checks)
         self.crash = None    # a predicate on argv: raise KeyboardInterrupt instead of running it
         self.crash_after = None  # a predicate on argv: run it, then raise KeyboardInterrupt
         self.seq, self.ids = 10, 0
@@ -183,6 +184,10 @@ class World:
             return ""
         if args[:2] == ["status", "--porcelain"]:
             return "".join(f"?? {f}\n" for f in self.dirty.get(where, []))
+        if args[:2] == ["cat-file", "-e"]:
+            if args[2].split(":", 1)[1] in self.on_base:
+                return ""
+            raise core.CommandError("git -C x: exit 128\nfatal: path does not exist")
         return None
 
     def start_agent(self, argv):

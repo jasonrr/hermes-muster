@@ -41,7 +41,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import bridge, claude, config, core, decisions, events, hosts, launcher, progress, publish, roles, runs, sandbox
+from . import bridge, claude, codex, config, core, decisions, events, hosts, launcher, progress, publish, roles, runs, sandbox
 
 IDLE_AFTER = 10 * 60
 BRANCH = re.compile(r"(feat|fix|chore|deps)/[a-z0-9][a-z0-9._-]*")
@@ -217,15 +217,18 @@ def footer(run):
                                                   f"{config.muster_cli()} hook --card {run['card']}")) + "\n"
 
 
-def role_env(card):
+def role_env(card, kind="claude"):
     """A role pane's env pairs: no gh login at all (muster publishes), git blind to the unreadable home (its config
     and its ignore file, $XDG_CONFIG_HOME/git/ignore), caches in the run's own folder, and env.sh (role_prepare)
-    sourced by Claude Code before each Bash command."""
+    sourced by Claude Code before each Bash command. For Codex also TMPDIR, inside the run's cache (the macOS default
+    is outside the wall, and xcrun and clang need one, measured 2026-11-29), and CODEX_HOME, so the Codex the clean
+    pane starts reads the config whose MCP servers muster turned off (codex.mcp_ids)."""
     cache = runs.run_dir(card) / "cache"
     pairs = [p for p in launcher.pane_env() if not p.startswith(("GH_CONFIG_DIR=", "GH_TOKEN=", "GITHUB_TOKEN="))]
+    own = [f"TMPDIR={cache / 'tmp'}", f"CODEX_HOME={codex.home()}"] if kind == "codex" else []
     return [*pairs, "GH_TOKEN=", "GITHUB_TOKEN=", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
             f"XDG_CACHE_HOME={cache}", f"XDG_CONFIG_HOME={cache / 'config'}", f"npm_config_cache={cache / 'npm'}",
-            f"CLAUDE_ENV_FILE={runs.run_dir(card) / 'env.sh'}"]
+            f"CLAUDE_ENV_FILE={runs.run_dir(card) / 'env.sh'}", *own]
 
 
 def role_prepare(run, path, git_dir):
@@ -242,7 +245,7 @@ def role_prepare(run, path, git_dir):
     run.setdefault("git_dir", str(roles.common_git_dir(run["tree_git_dir"])))
     run.setdefault("git_pointer", pointer.read_text() if pointer.is_file() else "")
     contract = roles.resolve(run)
-    for name in ("cache", "scratch"):
+    for name in ("cache", "scratch", "cache/tmp"):
         (directory / name).mkdir(parents=True, exist_ok=True)
     # The role's shell commands find the worktree's tools first, as the verify command does (sandbox.env). Through
     # Claude Code's CLAUDE_ENV_FILE, not the pane's PATH: that would let a repo's node_modules/.bin/claude replace
@@ -401,9 +404,9 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
     if role == "planner":
         raise core.LaunchError("--role planner runs only inside a pipeline (--design)")
     kind = agent or config.settings["agent_kind"]
-    if (role or plan or design) and kind != "claude":  # role walls are Claude Code's until the Codex, pi and omp walls land
-        raise core.LaunchError(f"--role, --plan and --design run on claude only for now; this run's agent is {kind} "
-                               f"(the agent_kind setting, or --agent claude for this run)")
+    if (role or plan or design) and kind not in ("claude", "codex"):  # pi's and omp's walls land in PR 3
+        raise core.LaunchError(f"--role, --plan and --design run on claude and codex only for now; this run's agent is "
+                               f"{kind} (the agent_kind setting, or --agent claude for this run)")
     if plan:
         plan_text = (clone / Path(plan).expanduser()).read_text()
         tasks = pipeline.parse(plan_text)  # a refused plan creates nothing
@@ -441,6 +444,15 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
         for each in reach:
             roles.tier(kind, each)
         chosen = roles.tier(kind, chosen)
+    if role and kind == "codex":  # codex.write refuses both again before each start; here before any card or worktree
+        codex.mcp_ids()  # raises on a Codex config that does not parse
+        try:
+            core.run(["git", "-C", str(clone), "cat-file", "-e", f"origin/{base}:.codex"])
+        except core.CommandError:
+            pass
+        else:  # the untrusted-folder alternative: issue #119
+            raise core.LaunchError(f".codex is on origin/{base}: a Codex role cannot be walled in a repository that "
+                                   f"ships Codex settings (they can widen the wall). Run this role with --agent claude")
     if design:  # the worktree is cut from the base: the planner would read the base's copy
         try:
             published = core.run(["git", "-C", str(clone), "show", f"origin/{base}:docs/decisions/{design_name}"])
@@ -477,7 +489,7 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
         run = {"card": card, "repo": repo, "clone": str(clone), "branch": branch, "base": base, "title": title,
                "launch": rec}
         if role:
-            rec.update(tools=list(roles.get(role)["tools"]), env=role_env(card))
+            rec.update(tools=list(roles.get(role)["tools"]), env=role_env(card, kind))
             run.update(role=role, verify=verify)
         if plan or design:  # before run.json, the commit point: a pipeline run never exists without its state
             run["pipeline"] = True
@@ -610,7 +622,7 @@ def recover(card, resend=False, adopt=False):
                 raise launcher.LaunchFailure("refused", f"{prs[0]} is already open or merged from {run['branch']}; "
                                                     f"nothing to relaunch")
             # The recorded env pairs were fixed at launch; the hermes homes may have moved since.
-            run["launch"]["env"] = role_env(card) if run.get("role") else launcher.pane_env()
+            run["launch"]["env"] = role_env(card, core.kind_of(run["launch"])) if run.get("role") else launcher.pane_env()
             if resend:
                 run["launch"]["resend"] = True
             if adopt:

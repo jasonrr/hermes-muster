@@ -333,3 +333,26 @@ def test_a_missing_tier_leaves_the_session_counter_alone(board, clone, srt, tmp_
         with pytest.raises(core.LaunchError, match=r"model_tiers.*sonnet"):
             pipeline.start_session(run, state, "reviewer", "sonnet", "Review it.", out="/x/f.json")
     assert state["seq"] == seq and len(state["sessions"]) == 1
+
+
+def test_a_codex_pipeline_with_a_tier_missing_is_refused_before_any_card(board, clone, srt, tmp_path, monkeypatch):
+    board["world"].kind = "codex"
+    monkeypatch.setitem(config.settings, "model_tiers", ["haiku=gpt-small"])  # sonnet: branch fix, reviewer default
+    with pytest.raises(core.LaunchError, match=r"model_tiers.*sonnet"):
+        adhoc.launch_run(clone["path"], "fix/x", "Build it", None, plan=str(plan_file(tmp_path)), agent="codex")
+    assert not calls(board, "create")
+    assert not board["world"].worktrees
+
+
+def test_every_codex_session_gets_the_mapped_model(board, clone, srt, tmp_path, monkeypatch):
+    board["world"].kind = "codex"
+    monkeypatch.setitem(config.settings, "model_tiers", ["haiku=gpt-small", "sonnet=gpt-mid", "opus=gpt-big"])
+    run = adhoc.launch_run(clone["path"], "fix/x", "Build it", None, plan=str(plan_file(tmp_path)), agent="codex")
+    run, state, directory = runs.load(run["card"]), pipeline.load(run["card"]), runs.run_dir(run["card"])
+    assert state["sessions"][0]["model"] == "gpt-small"  # the plan's Model: haiku
+    with launcher.launch_lock(directory):
+        pipeline.start_session(run, state, "reviewer", "sonnet", "Review it.", out="/x/findings.json",
+                               label="t1-reviewer")
+    assert state["sessions"][1]["model"] == "gpt-mid"
+    starts = [c for c in board["calls"] if c[:3] == ["herdr", "agent", "start"]]
+    assert [c[c.index("-m") + 1] for c in starts] == ["gpt-small", "gpt-mid"]

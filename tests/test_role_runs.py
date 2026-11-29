@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -420,3 +421,71 @@ def test_a_clean_start_refuses_a_pane_herdr_cannot_describe(monkeypatch, reply):
     with pytest.raises(core.CommandError, match="cannot tell"):
         herdr.start_agent("run-x", "claude", "w1:p1", ["claude"], ["A=1"], clean=True)
     assert [argv for argv in ran if argv[1:3] != ["pane", "process-info"]] == []
+
+
+def codex_launch(clone, board, role="coder", verify="pytest -q", model=None):
+    board["world"].kind = "codex"
+    return adhoc.launch_run(clone["path"], "fix/x", "Fix the thing", clone["brief"], role=role, verify=verify,
+                            model=model, agent="codex")
+
+
+def test_a_codex_role_starts_walled_with_its_own_tmp_and_codex_home(board, clone, srt):
+    run = codex_launch(clone, board)
+    directory = runs.run_dir(run["card"])
+    start = next(c for c in board["calls"] if c[:3] == ["herdr", "agent", "start"])
+    assert start[start.index("--kind") + 1] == "codex"
+    assert "--dangerously-bypass-approvals-and-sandbox" not in start and "--sandbox" not in start
+    assert 'default_permissions="muster"' in start and 'approval_policy="never"' in start
+    saved = json.loads((directory / "settings.json").read_text())["argv"]
+    wall = next(v for v in saved if v.startswith("permissions.muster="))
+    assert json.dumps(run["worktree"]) + '="write"' in wall and json.dumps(run["worktree"] + "/.git") + '="read"' in wall
+    assert json.dumps(os.environ["CODEX_HOME"]) + '="deny"' in wall
+    env = dict(pair.split("=", 1) for pair in run["launch"]["env"])
+    assert env["TMPDIR"] == str(directory / "cache" / "tmp") and (directory / "cache" / "tmp").is_dir()
+    assert env["CODEX_HOME"] == os.environ["CODEX_HOME"]  # conftest's, never the operator's
+    assert {"GH_TOKEN", "GITHUB_TOKEN", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"} <= set(env)
+    shell = next(c for c in board["calls"] if c[:3] == ["herdr", "pane", "run"])[-1]
+    assert shell == f"exec {hosts.clean_env(run['launch']['env'])} /bin/zsh -f"  # the pairs reach the clean pane
+
+
+def test_a_codex_debugger_launches_and_a_claude_roles_pairs_are_unchanged(board, clone, srt):
+    run = codex_launch(clone, board, role="debugger", verify=None)
+    assert run["role"] == "debugger" and run["launch"]["kind"] == "codex"
+    assert not [p for p in adhoc.role_env(run["card"]) if p.startswith(("TMPDIR=", "CODEX_HOME="))]
+
+
+def test_a_codex_role_with_a_tier_model_and_no_entry_is_refused_before_any_card(board, clone, srt, monkeypatch):
+    with pytest.raises(core.LaunchError, match=r"model_tiers.*opus"):
+        codex_launch(clone, board, model="opus")
+    assert calls(board, "create") == []
+    monkeypatch.setitem(config.settings, "model_tiers", ["opus=gpt-big"])
+    run = codex_launch(clone, board, model="opus")
+    assert run["launch"]["model"] == "gpt-big"
+
+
+def test_a_codex_role_is_refused_before_any_card_when_the_base_ships_codex_settings(board, clone, srt):
+    board["world"].on_base.add(".codex")
+    with pytest.raises(core.LaunchError, match=r"\.codex is on origin/main"):
+        codex_launch(clone, board)
+    assert calls(board, "create") == [] and not board["world"].worktrees
+
+
+def test_a_codex_role_is_refused_before_any_card_when_the_codex_config_does_not_parse(board, clone, srt):
+    home = Path(os.environ["CODEX_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.toml").write_text("[mcp_servers\n")
+    with pytest.raises(core.LaunchError, match="config.toml"):
+        codex_launch(clone, board)
+    assert calls(board, "create") == []
+
+
+def test_a_codex_role_whose_checkout_has_codex_settings_starts_no_agent(board, clone, srt, monkeypatch):
+    real = adhoc.role_prepare
+
+    def prepare(run, path, git_dir):  # the checkout as a .codex the base check could not see would give it
+        (Path(path) / ".codex").mkdir(exist_ok=True)
+        return real(run, path, git_dir)
+    monkeypatch.setattr(adhoc, "role_prepare", prepare)
+    with pytest.raises(core.LaunchError, match=r"\.codex"):
+        codex_launch(clone, board)
+    assert not [c for c in board["calls"] if c[:3] == ["herdr", "agent", "start"]]

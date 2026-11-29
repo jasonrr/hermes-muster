@@ -277,7 +277,7 @@ def start_session(run, state, role, model, brief, out=None, label="run"):
     # Unique per live session: two sessions of one run share its workspace.
     name = launcher.agent_name("run", f"{run['repo'].split('/', 1)[1]}-{run['branch'].split('/', 1)[1]}-s{state['seq']}")
     rec = launcher.plan(card, run["repo"], run["clone"], run["branch"], run["base"], run["title"][:40], name, model,
-                        directory / f"settings-{state['seq']}.json", label, adhoc.role_env(card),
+                        directory / f"settings-{state['seq']}.json", label, adhoc.role_env(card, kind),
                         kind=kind)
     rec.update(tools=list(roles.get(role)["tools"]), role=role, out=out, brief=brief)
     if run.get("worktree"):  # a later session reuses the run's checkout

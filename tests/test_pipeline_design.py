@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import muster.adhoc as adhoc
+import muster.config as config
 import muster.core as core
 import muster.pipeline as pipeline
 import muster.publish as publish
@@ -512,3 +513,11 @@ def test_a_plan_one_state_without_the_new_keys_still_advances(pipe):
     pipeline.save(pipe["card"], s)
     settle(pipe)
     assert state(pipe)["step"] == "review"
+
+
+def test_a_codex_design_run_needs_every_tier_the_planner_may_write(env, board, monkeypatch):
+    board["world"].kind = "codex"
+    monkeypatch.setitem(config.settings, "model_tiers", ["opus=gpt-big", "sonnet=gpt-mid"])
+    with pytest.raises(core.LaunchError, match=r"model_tiers.*haiku"):
+        adhoc.launch_run(env["clone"]["path"], "fix/x", "Build it", None, design=str(env["design"]), agent="codex")
+    assert calls(board, "create") == []
