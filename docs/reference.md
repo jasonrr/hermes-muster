@@ -21,7 +21,7 @@ You run few of these by hand. Cron runs `tick`, `cleanup` and `flush`; your Herm
 | Command | Run by | What it does |
 |---|---|---|
 | `hermes muster tick [--dry-run]` | cron, every minute | Starts newly approved issues. `--dry-run` checks the setup and launches nothing. |
-| `hermes muster launch --cwd <dir> --branch <type>/<name> --title "<title>" --brief <file> [--base <branch>] [--model <model>] [--role coder|debugger] [--verify "<command>"] [--plan <file>]` | Hermes agent | Starts an [ad-hoc run](#ad-hoc-runs). `--brief` and `--plan` are alternatives: give one. |
+| `hermes muster launch --cwd <dir> --branch <type>/<name> --title "<title>" --brief <file> [--base <branch>] [--model <model>] [--role coder|debugger] [--verify "<command>"] [--plan <file> | --design <file>]` | Hermes agent | Starts an [ad-hoc run](#ad-hoc-runs). `--brief`, `--plan` and `--design` are alternatives: give one of the three. |
 | `hermes muster open --cwd <dir> --label "<label>"` | Hermes agent | Opens an [analysis workspace](#analysis-workspaces). |
 | `hermes muster recover <card> [--resend] [--adopt]` | you | Retries a failed launch. See [recovery](#recovery). |
 | `hermes muster cleanup [--dry-run]` | cron, every 5 minutes | Removes finished workspaces. `--dry-run` reports what it would do. |
@@ -108,6 +108,10 @@ worktree and git, writes only its `scratch` and cache folders, no network, no Ed
 reach every port this machine serves on loopback, also a server running outside the wall. Its model is
 `reviewer_model` (default `sonnet`, per repo, see [setup](setup.md#roles)).
 
+`--role planner` is not a launch flag either; a `--design` run starts one. It reads the worktree and git and writes
+only `docs/plans/` and its `scratch` and cache folders. It has no network, loopback included. It writes the plan
+the design calls for and no code.
+
 What the wall does not cover:
 
 - A role can read the disk outside your home folder and muster's own folders. Anything a coder can read can end up
@@ -128,6 +132,13 @@ What the wall does not cover:
 
 #### Pipeline runs
 
+`--design <file>` takes an approved design (`docs/decisions/<file>.md`) and starts with two steps before the
+task loop. `plan`: a walled planner writes `docs/plans/<file>` in the worktree. `plan-review`: two walled reviewers
+read it side by side. Findings that block send the plan back to a new planner, for up to three fix rounds. When the
+plan holds, muster commits the design and the plan, opens the draft pull request, and the tasks run as with
+`--plan`. You approve the design, not the plan. A stuck plan asks once with Retry, Skip and Stop; at the plan review, Skip
+accepts the plan as written (the pull request then stays a draft); with no plan yet, Skip ends the run as Stop does.
+
 `--plan <file>` takes a plan in forge's format: each `## Task N` has a Model and a Verify command, and a task with
 no Verify is refused before any card exists. Muster, not an agent, runs the loop (`muster/pipeline.py`). Per task:
 a walled coder, muster's check and commit (the first push opens a draft pull request whose body is a checklist), a
@@ -142,7 +153,7 @@ Skip leaves the pull request a draft and blocks the card with what was skipped. 
 question (chat, or `muster decisions`).
 
 A pipeline run keeps these in `<data dir>/runs/<card>/`: `pipeline.json` (the task list, the current step, the
-sessions and the open request), `plan.md` (the plan as given), `settings-<n>.json` (the Claude Code settings of
+sessions and the open request), `plan.md` (the plan as given or, for `--design`, as accepted), `design.md` (the design, `--design` runs only), `settings-<n>.json` (the Claude Code settings of
 session `n`) and `scratch/findings*.json` (what each reviewer wrote).
 
 ### Analysis workspaces
