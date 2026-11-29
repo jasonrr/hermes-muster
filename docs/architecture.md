@@ -7,7 +7,7 @@ This page shows how a piece of work moves through muster's code. The [README](..
 1. **Approved work.** There are two routes in:
    - **Issue route:** the human labels a GitHub issue. The `tick` cron reads the label event and checks who applied it (`intake.approve`). It then creates one kanban card for that event (`intake.intake`).
    - **Ad-hoc route:** the Hermes agent runs `hermes muster launch` with a brief. That creates a card keyed `run:<repo>:<branch>` (`adhoc.launch_run`).
-2. **Builder launch.** Both routes subscribe the card notify+wake to the human's chat (`core.subscribe`). Both then call the same launch engine, `launcher.ensure`. It creates a trusted worktree on the run's host (herdr or Orca), opens a terminal, starts Claude with no task, and sends the brief as the first prompt. Each step is recorded before it runs, so `hermes muster recover <card>` resumes the launch where it stopped (`intake.recover`).
+2. **Builder launch.** Both routes subscribe the card notify+wake to the human's chat (`core.subscribe`). Both then call the same launch engine, `launcher.ensure`. It creates a trusted worktree on the run's host (herdr TUI, Orca or herdr-core), opens a terminal, starts Claude with no task, and sends the brief as the first prompt. Each step is recorded before it runs, so `hermes muster recover <card>` resumes the launch where it stopped (`intake.recover`).
 3. **Agent events.** The pane's Claude Code hooks run `hermes muster hook <event>` (`events.hook`); an ad-hoc pane passes `--card`, which goes to `adhoc.hook`. Every event is saved to the run's outbox first (`runs.enqueue`), then delivered in order (`runs.drain`). An issue run's events go through `events.replay`, an ad-hoc run's through `adhoc.deliver`. The `flush` cron (`runs.flush`) retries anything a hook could not deliver. For ad-hoc runs, it also notices hooks that never ran (`adhoc.reconcile`).
 4. **Human decisions.** When the builder asks a question or needs approval, the hook records a request in `muster.decisions` (`bridge` waits on permission prompts). The gateway shows the request in Telegram or Slack (`gateway`, `channels`) and passes the human's answer back. A finished build or design gets the coordinator's recommendation (`hermes muster recommend` / `recommend-design`). The human's tap carries it out (`decisions.execute`).
 5. **Verified completion.** A turn end alone is not success. An issue run's card completes when the builder runs `hook done <PR url>` and gh names the run's branch as that pull request's head (`events`). An ad-hoc run's card completes only when:
@@ -17,6 +17,28 @@ This page shows how a piece of work moves through muster's code. The [README](..
    `adhoc.verify` checks both conditions on the `stop` hook and on the flush, and `adhoc.complete` completes the card.
 6. **Activation handoff.** A merge is not activation. Every merge Muster learns of (the Merge tap in `decisions._merge`, its recovery, and a merge made elsewhere, which `cleanup.resolve` finds) calls `decisions.handoff`: the coordinator's checked handoff for that head, else "activation unknown", on one Activate card per merged head. The card, not the run's final status line, is the current record.
 7. **Resource cleanup.** The `cleanup` cron (`cleanup.cleanup`) closes a finished workspace once its work is merged and its panes have been quiet. It first backs up anything that would be lost.
+
+**Roles.** `launch --role` compiles a contract from `roles.py` into three walls: Claude Code's sandbox settings
+(shell commands), permission rules (Read, Grep, Glob, Edit, Write) and the `--tools` list (`claude.role_settings`,
+`claude.launch_args`). The pane holds no login. Its hooks only save events; the flush runs the finish
+(`adhoc.finish`): stage, then the verify command under `srt` with the same contract (`sandbox.run`), then
+`publish.publish`, which commits, pushes and opens the pull request in muster's own process with hooks off.
+Muster's git on a role worktree names the git directory recorded at launch (`publish.git_of`), never the one the
+worktree's `.git` file points to.
+
+### A pipeline run
+
+`launch --plan` or `launch --design` makes an ad-hoc role run (`"pipeline": true`) whose controller is `muster/pipeline.py`. The
+`flush` advances it once a minute; no agent holds the loop. State is `pipeline.json` in the run's folder, saved
+before every side effect, so a crash repeats an action rather than skipping one. A `--design` run begins with two planning steps: `plan` (one walled planner writes `docs/plans/<design>`) and
+`plan-review` (two reviewers side by side); when the plan holds, muster commits it with the design and the task
+loop starts. The task steps are `coder`, `review`,
+`branch-review`, `branch-fix`, `branch-rereview` and `conclude`, then `finished` (or `stopped`). Each step
+starts fresh role sessions in new tabs of the run's workspace. The check and the commit are the role run's own
+(`sandbox.run`, `publish.publish`). When a step cannot go on, `pipeline.py` opens a request of kind `question`
+through `muster.decisions` (Retry, Skip, Stop the pipeline); the gateway or `muster decisions list` shows it, and
+the controller reads the answer on a later flush. A reviewer runs with loopback allowed: it can reach every
+service this machine serves on loopback.
 
 ## Three processes
 
@@ -39,6 +61,9 @@ The three processes share no memory. They communicate only through files under `
 | `intake` | The issue route: approval rules, the issue brief, the card, `launch`, `recover_card`, `intake` and `tick`, plus `recover`, which dispatches `hermes muster recover` for every kind of card |
 | `hold` | Duplicate holds: a cheap model judges an automatic approval before it launches |
 | `adhoc` | The ad-hoc route: `launch_run`, `recover`, its `hook --card`, and what its events mean (`deliver`, `reconcile`, `verify`, `complete`) |
+| `roles` | What each role may touch: the contracts (`ROLES`) and one run's filled-in paths (`resolve`) |
+| `sandbox` | One command inside a role's wall, under `srt`: the verify command and `role_prepare` |
+| `publish` | A role run's commit, push and pull request, made by muster: `git_of`, `guard`, `stage`, `publish` |
 | `runs` | Every run's directory `<data dir>/runs/<card>/` and its durable event delivery: `enqueue`, `drain`, gateway acks and `flush` |
 | `events` | The issue route's hooks, wait cards, design proposals and their approval gate, and `replay` for issue-run outbox entries |
 | `bridge` | The pane side of a permission prompt: record it, wait for the human's answer, then print it as the hook's decision |
@@ -47,8 +72,19 @@ The three processes share no memory. They communicate only through files under `
 | `conversation` | A run's topic or thread, and where its messages go |
 | `progress` | The evidence behind each run's status message |
 | `cleanup` | Close finished workspaces, after backing up unsaved work (Git preservation lives here) |
+| `ledger` | Standalone only: the card ledger as one JSON file per card, with the verbs of `hermes kanban` |
+| `inbox` | Standalone only: `muster decisions list\|show\|answer`, `muster ledger`, and the sweep `flush` runs |
 | `claude` | The Claude Code adapter: launch arguments, hook settings, and payload parsing |
 | `hermes_private` | The only module that touches private Hermes names (see [AGENTS.md](../AGENTS.md)) |
+
+## Two backends
+
+`config.standalone` picks the backend. `hermes muster` leaves it `False`: the ledger is `hermes kanban`, settings come
+from the plugin context, and the gateway shows decisions in Telegram or Slack. The `muster` command sets it `True`
+(`cli.standalone`): `core.kanban()` calls `ledger.py` instead of `hermes kanban`, settings come from
+`$MUSTER_HOME/config.toml`, and `inbox.py` lists and answers decisions. `inbox.sweep` runs the gateway's channel-free
+housekeeping from `muster flush`. `tests/test_kanban_contract.py` runs on both backends, so they cannot drift. The
+design is in [`docs/decisions/2026-11-21-standalone-muster.md`](decisions/2026-11-21-standalone-muster.md).
 
 ## Where durable state lives
 

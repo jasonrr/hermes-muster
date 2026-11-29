@@ -45,14 +45,15 @@ The terminal is also a direct view of the work. You can watch the agent, answer 
 pane rather than depending entirely on a factory dashboard or summary. The coding session remains
 accessible alongside Muster's orchestration.
 
-Muster currently supports Claude Code only. Other or multiple harnesses are a possible extension of
-this approach, not a supported capability today.
+Muster runs Claude Code, Codex, pi or omp (`agent_kind`; decision
+docs/decisions/2026-11-29-agent-kinds.md). One adapter module per kind builds the agent's command line, and every
+kind's events reach muster in Claude Code's hook shape. Roles run on Claude Code and Codex; pi and omp roles come next.
 
 ### Orca
 
 The same reasons hold for Orca: a run there is a visible, ordinary Claude Code session in a terminal you can
-watch and take over. Orca is an alternative host behind `muster/hosts/`, chosen with the `host` setting. herdr
-stays the default.
+watch and take over. Orca and the Herdr desktop app's core (`herdr-core`) are alternative hosts behind `muster/hosts/`, chosen with the
+`host` setting. The herdr TUI stays the default.
 
 ## GitHub identity is a control, not a sandbox
 

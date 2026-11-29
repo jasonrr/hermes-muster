@@ -3,7 +3,8 @@
 One JSON file per request in <data dir>/decisions/<id>.json (the fields are in
 docs/plans/2026-10-08-actionable-decisions.md). Every status change goes through transition,
 which holds a per-request flock and refuses a move from the wrong status: that refusal is the
-guard against a double click or a replayed callback. A request that reaches done, failed or
+guard against a double click or a replayed callback. `held`: a question asked by the flush (muster.pipeline),
+which writes no alive heartbeat and is never staled for one. A request that reaches done, failed or
 stale moves to decisions/archive/, where load and for_ledger still find it.
 """
 
@@ -39,6 +40,8 @@ def gateway_up():
     A multiplexed profile has no status file of its own. Ask Hermes for its serving host;
     prefer the profile's adapter, otherwise use the host's shared transport (e.g. Slack).
     """
+    if config.standalone:  # muster presents requests itself, through `muster decisions`
+        return True
     try:
         from gateway import status
         from hermes_constants import get_hermes_home
@@ -193,7 +196,8 @@ def run_of(ledger):
         run = runs.load(ledger)
         return {"repo": run["repo"], "branch": run["branch"], "base": run["base"], "worktree": run["launch"]["path"],
                 "pane": run["launch"]["pane"], "title": run["title"], "evidence_dir": str(run_dir),
-                "kind": "adhoc", "card": ledger, "host": run["launch"].get("host")}
+                "kind": "adhoc", "card": ledger, "host": run["launch"].get("host"),
+                "agent_kind": core.kind_of(run["launch"])}
     comments = json.loads(core.kanban("show", ledger, "--json"))["comments"]
     for comment in reversed(comments):
         if comment["body"].startswith(core.LINKS_PREFIX):
@@ -202,7 +206,8 @@ def run_of(ledger):
                     "branch": link.get("branch") or config.settings["branch_prefix"] + str(link["issue"]),
                     "base": link.get("base"), "worktree": link.get("worktree"), "pane": link.get("pane"),
                     "title": link.get("title"), "evidence_dir": link.get("launch_dir"),
-                    "kind": "issue", "card": ledger, "host": link.get("host")}
+                    "kind": "issue", "card": ledger, "host": link.get("host"),
+                    "agent_kind": link.get("agent_kind") or "claude"}
     raise core.CommandError(f"no run found for card {ledger}")
 
 
@@ -417,6 +422,27 @@ PIN = re.compile(r"v(\d+):([0-9a-f]{12})")
 FEEDBACK_MAX = 1500  # characters: Send back's text leads the message, so the human sees all of it before a tap
 
 
+def design_card(run, n, choice, feedback, reason):
+    """The card fields of a design request (actions, choices, recommended, hints, questions) for the coordinator's
+    choice (approve | revise | judgment) and the revisions its send-back sends."""
+    chosen = DESIGN_CHOICE[choice]
+    order = [chosen] + [a for a in DESIGN_LABELS if a != chosen] if chosen else list(DESIGN_LABELS)
+    labels = {**{a: label.format(n=n) for a, label in DESIGN_LABELS.items()},
+              **({"send-back": DESIGN_SEND_BACK} if feedback else {})}
+    hints = {"approve": "sends your approval to the builder, which then implements it. You review the pull request "
+                        "before anything merges.",
+             "send-back": "sends the revisions above to the builder." if feedback
+             else "type them below; they go to the builder.",
+             "nothing": "the builder keeps waiting."}
+    # the revisions a tap sends come first, whole (FEEDBACK_MAX); a long card cuts only the reason, whole above it
+    text = card(f"🟡 Design v{n} · {short(run)}", DESIGN_LEADS[choice].format(who=who()), feedback, reason,
+                sending=choice == "revise", what="revisions")
+    return {"actions": order, "choices": [[labels[a] for a in order]], "recommended": chosen,
+            "hints": [f"• {labels[a]}: {hints[a]}" for a in order],
+            "questions": [{"text": text, "header": "Design", "multi": False,
+                           "options": [{"label": labels[a], "description": ""} for a in order]}]}
+
+
 def recommend_design(args):
     """`hermes muster recommend-design`: print the id of the open `design` request, or the refusal on stderr and 1.
 
@@ -461,23 +487,8 @@ def recommend_design(args):
     except (ValueError, OSError, core.CommandError) as caught:
         print(f"recommend-design: {caught}", file=sys.stderr)
         return 1
-    chosen, n = DESIGN_CHOICE[args.choice], pin["version"]
-    order = [chosen] + [a for a in DESIGN_LABELS if a != chosen] if chosen else list(DESIGN_LABELS)
-    labels = {**{a: label.format(n=n) for a, label in DESIGN_LABELS.items()},
-              **({"send-back": DESIGN_SEND_BACK} if feedback else {})}
-    hints = {"approve": "sends your approval to the builder, which then implements it. You review the pull request "
-                        "before anything merges.",
-             "send-back": "sends the revisions above to the builder." if feedback
-             else "type them below; they go to the builder.",
-             "nothing": "the builder keeps waiting."}
-    # the revisions a tap sends come first, whole (FEEDBACK_MAX); a long card cuts only the reason, whole above it
-    text = card(f"🟡 Design v{n} · {short(run)}", DESIGN_LEADS[args.choice].format(who=who()), feedback,
-                summary or review, sending=args.choice == "revise", what="revisions")
     req = create("design", args.ledger, run=run, proposal=pin, review=review, summary=summary, feedback=feedback,
-                 wait=None, actions=order, choices=[[labels[a] for a in order]], recommended=chosen,
-                 hints=[f"• {labels[a]}: {hints[a]}" for a in order],
-                 questions=[{"text": text, "header": "Design", "multi": False,
-                             "options": [{"label": labels[a], "description": ""} for a in order]}])
+                 wait=None, **design_card(run, pin["version"], args.choice, feedback, summary or review))
     stale_others(args.ledger, ("design",), req["id"], "superseded by a newer design review")
     progress.touch(args.ledger, "recommended")
     print(req["id"])
@@ -504,8 +515,8 @@ def redact(text):
     return core.SECRET.sub("[redacted]", str(text))
 
 
-def fail(rid, why):
-    transition(rid, ("answered", "executing"), "failed", outcome=redact(" ".join(str(why).split()))[:500])
+def fail(rid, why, to="failed"):
+    transition(rid, ("answered", "executing"), to, outcome=redact(" ".join(str(why).split()))[:500])
 
 
 def execute(rid, boot=""):
@@ -593,10 +604,12 @@ def _design(req, boot):
     else:
         fail(rid, f"unknown action {answer.get('action')!r}")
         return
-    req, ok = transition(rid, ("answered",), "executing", executing_boot=boot, intent={"reply": reply, "action": action},
+    typed = not core.adapter((req.get("run") or {}).get("agent_kind") or "claude").DIALOG
+    req, ok = transition(rid, ("answered",), "executing", executing_boot=boot,
+                         intent={"reply": reply, "action": action, **({"typed": True} if typed else {})},
                          **({"resolved": revisions} if action == "revise" else {}))
     if ok:
-        _answer_approval(req)
+        (_type_design if typed else _answer_approval)(req)
 
 
 def words(req):
@@ -654,7 +667,7 @@ def _answer_approval(req):
         given = approval_part(ended)
         if answered(ended) and given != intent["reply"]:  # the human answered first: that answer stands
             fail(rid, f"You already answered the builder's question about design v{pin['version']}: "
-                      f"{given or ended.get('outcome') or 'answered'}. Nothing else was sent.")
+                      f"{given or ended.get('outcome') or 'answered'}. Nothing else was sent.", "stale")  # superseded
             return
         if ended.get("created_at", 0) >= tapped and given != intent["reply"]:  # asked after the tap, ended without it
             fail(rid, f"Not delivered: the builder's question ended without it. {words(req)[1]}")
@@ -678,9 +691,13 @@ def _give(req, ask):
         if result in ("accepted", "completed"):
             return
         given = approval_part(ask)
-    if given != reply:  # another answer won, or the question ended without one: never retargeted
-        fail(rid, f"You already answered this on the builder's question: {given}. Nothing else was sent." if given
-             else f"Not delivered: the builder's question ended without it. {words(req)[1]}")
+    if given == reply:
+        return
+    if given:  # another answer won: superseded only when the question was answered, else nothing reached the builder
+        fail(rid, f"You already answered this on the builder's question: {given}. Nothing else was sent.",
+             "stale" if answered(ask) else "failed")
+    else:  # the question ended without one
+        fail(rid, f"Not delivered: the builder's question ended without it. {words(req)[1]}")
 
 
 def settle_design(req):
@@ -689,14 +706,14 @@ def settle_design(req):
     asks; cancels it when a newer version replaced its own
     first; ends it once the bridge settles the question: delivered only on the bridge's ANSWER_SENT. Returns
     the line its card shows meanwhile, or None once it ended."""
-    rid, ledger, pin = req["id"], req["ledger"], req["proposal"]
+    rid = req["id"]
     if req["status"] != "executing":
         return None
     what, nothing = words(req)
+    if req["intent"].get("typed"):
+        return f"{what} recorded · delivering to the builder"  # _type_design ends it
     if not req["intent"].get("question"):
-        newest = (events.versions(ledger) or [0])[-1]
-        if newest > pin["version"]:
-            fail(rid, f"Design v{newest} replaced v{pin['version']} before the builder asked. {nothing}")
+        if _stale(req):
             return None
         _answer_approval(req)  # ended questions first, even with none open: never a later one after a human answer
         req = load(rid)
@@ -714,17 +731,73 @@ def settle_design(req):
         return f"{what} recorded · delivering to the builder"
     if ask["status"] == "done" and ask.get("outcome") in (ANSWER_SENT, "Sent to Claude") and approval_part(ask) == \
             req["intent"]["reply"]:
-        revise = not req["intent"]["reply"].startswith("Approve")
-        n = pin["version"]
-        transition(rid, ("executing",), "done", outcome=(
-            f"↩️ Revisions sent\nThe builder received your revisions to design v{n}; a new version is pending."
-            if revise else f"✅ Approved\nThe builder received your approval of design v{n}. Next: implementation, "
-                           "then a pull request for you to review here. Nothing is merged or deployed."))
-        if revise:
-            progress.touch(ledger, "revision")
+        _design_done(req)
         return None
     fail(rid, f"Not delivered: the builder's question ended without it. {nothing}")
     return None
+
+
+DESIGN_FIELDS = ("run", "proposal", "review", "summary", "feedback", "wait", "actions", "choices", "recommended", "hints",
+                 "questions")
+
+
+def _stale(req):
+    """True, with the request failed, when a newer proposal version replaced its own: nothing is sent for it."""
+    newest = (events.versions(req["ledger"]) or [0])[-1]
+    if newest > req["proposal"]["version"]:
+        fail(req["id"], f"Design v{newest} replaced v{req['proposal']['version']} before the builder asked. "
+                        f"{words(req)[1]}")
+        return True
+    return False
+
+
+def _type_design(req, recovering=False):
+    """The reply for an agent without an ask dialog (Codex, pi, omp): it asked by `hook notification` and stopped, so
+    the reply is typed into its pane as its next prompt (type_prompt, as a send-back), and that prompt's hook closes
+    the wait card the notification opened. A busy or gone agent is not the end: as _retry, an open copy of the request
+    is offered once, so the human taps again; a reply the hook already saw is never typed again."""
+    run = run_of(req["ledger"])
+    if not run.get("evidence_dir"):
+        fail(req["id"], f"This run predates delivery evidence; answer in the pane. {words(req)[1]}")
+        return
+    sha = hashlib.sha256(req["intent"]["reply"].encode()).hexdigest()
+    if launcher.seen(run["evidence_dir"], sha):
+        _design_done(req)  # already delivered: a newer version since does not undo it
+        return
+    if _stale(req):
+        return
+    saved = events.proposals(req["ledger"]) / f"v{req['proposal']['version']}.md"
+    since = int(saved.stat().st_mtime) if saved.is_file() else int(req["created_at"])
+    if launcher.other_prompt_since(run["evidence_dir"], since, sha):
+        # the builder was answered in the pane since it proposed this version (even before the review made this
+        # request): never type a verdict for a design already redirected
+        fail(req["id"], f"Not delivered: the builder's question ended without it. {words(req)[1]}")
+        return
+    # a recovery cannot know whether the reply was typed before muster died: it never types again, it offers the retry
+    why = "Interrupted: delivery could not be confirmed" if recovering else type_prompt(req["id"], run, req["intent"]["reply"])
+    if not why:
+        _design_done(req)
+        return
+    if not [r for r in for_ledger(req["ledger"], "design") if r.get("retry_of") == req["id"]]:
+        # the retry carries the revisions as the human amended them (resolved), as _retry does for a build send-back
+        fields = {k: req[k] for k in DESIGN_FIELDS if k in req}
+        if req.get("resolved"):  # the card shows, and the retry sends, the revisions as amended
+            fields.update(feedback=req["resolved"], **design_card(
+                req["run"], req["proposal"]["version"], "revise", req["resolved"], req.get("summary") or req.get("review")))
+        create("design", req["ledger"], retry_of=req["id"], **fields)
+    transition(req["id"], ("executing",), "done",
+               outcome=f"⚠️ Needs attention\n{why}; a retry is available below. {words(req)[1]}")
+
+
+def _design_done(req):
+    """End a design request whose reply reached the builder; a revision is pending in the run's message."""
+    revise, n = not req["intent"]["reply"].startswith("Approve"), req["proposal"]["version"]
+    transition(req["id"], ("executing",), "done", outcome=(
+        f"↩️ Revisions sent\nThe builder received your revisions to design v{n}; a new version is pending."
+        if revise else f"✅ Approved\nThe builder received your approval of design v{n}. Next: implementation, "
+                       "then a pull request for you to review here. Nothing is merged or deployed."))
+    if revise:
+        progress.touch(req["ledger"], "revision")
 
 
 def _feedback_from_build(req, boot=""):
@@ -894,7 +967,9 @@ def handoff(ledger, repo, number, head):
             ref = conversation.load(ledger) or {}
             # in the run's thread while it is open; a closed one may refuse the ping, so the main chat then
             core.subscribe(card["id"], ledger if ref.get("state") == "open" and not ref.get("resolved_at") else None)
-            core.kanban("block", "--kind", "needs_input", card["id"], text)  # never "-": "Merged;" or "Activation …"
+            # the alert shows only this reason, so "steps" carries the link on its own line ("unknown" names it already)
+            reason = text.replace("\n", f"\n{url}\n", 1) if kind == "steps" else text
+            core.kanban("block", "--kind", "needs_input", card["id"], reason)  # never "-": "Merged;" or "Activation …"
             events.expect(card["id"], "blocked", "activation handoff")
     progress.touch(ledger, "activation", f"{kind} {card['id']}")
     return kind
@@ -919,7 +994,7 @@ def activate(req, head, repo=None):
 
 
 def wire_text(req, run, text):
-    tail = "\n\n" + (config.prompt("build-revision-issue", hermes=config.hermes_bin(), pr=req["pr"])
+    tail = "\n\n" + (config.prompt("build-revision-issue", muster=config.muster_cli(), pr=req["pr"])
                       if run.get("kind") == "issue" else config.prompt("build-revision-ad-hoc"))
     return config.prompt("build-revision", request=req.get("origin") or req["id"], cycle=req["cycle"],
                          feedback=json.dumps(text + tail, ensure_ascii=True))
@@ -949,6 +1024,34 @@ def delivered(moved):
     return ok
 
 
+def type_prompt(rid, run, text):
+    """Type text into the run's pane as its next prompt, once, and wait for the prompt hook's evidence: None once it
+    is seen, else why not. Typed only to an agent that is there and neither working nor at a dialog; text the hook
+    already saw is never typed again. run carries evidence_dir."""
+    evidence, sha = run["evidence_dir"], hashlib.sha256(text.encode()).hexdigest()
+    if not launcher.seen(evidence, sha):
+        host = hosts.of(run)
+        try:
+            agent = host.agent(run["pane"]) if run.get("pane") else None
+        except core.CommandError as caught:  # unknown, not gone: an Orca terminal detached by a restart
+            core.log("decisions", f"{rid}: {host.NAME} agent: {caught}")
+            return "Not sent: the host cannot show the builder's session right now, so Muster did not send it"
+        if agent is None:
+            return "Not sent: the builder's session is gone, so Muster did not send it"
+        if agent.get("agent_status") in ("working", "blocked"):
+            return "Not sent: the builder was busy, so Muster did not send it"
+        try:
+            host.prompt(run["pane"], text)
+        except core.CommandError as caught:  # not proof the prompt did not arrive: the hook's evidence decides
+            core.log("decisions", f"{rid}: {host.NAME} prompt: {caught}")
+    end = time.monotonic() + SEEN_WAIT
+    while not launcher.seen(evidence, sha):
+        if time.monotonic() >= end:
+            return "Delivery could not be confirmed"
+        time.sleep(min(SEEN_POLL, max(end - time.monotonic(), 0)))
+    return None
+
+
 def _send(req, boot):
     rid = req["id"]
     run = run_of(req["ledger"])
@@ -960,40 +1063,23 @@ def _send(req, boot):
                          intent={"action": "send-back", "head": req["head"], "prompt_sha": sha})
     if not ok:
         return
-    evidence = run.get("evidence_dir")
-    if not evidence:
+    if not run.get("evidence_dir"):
         fail(rid, "this run predates delivery evidence; send it in the pane")
         return
-    if not launcher.seen(evidence, sha):
-        try:
-            agent = hosts.of(run).agent(run["pane"]) if run.get("pane") else None
-        except core.CommandError as caught:  # unknown, not gone: an Orca terminal detached by a restart
-            core.log("decisions", f"{rid}: {hosts.of(run).NAME} agent: {caught}")
-            _retry(req, "Not sent: the host cannot show the builder's session right now, so Muster did not send it")
-            return
-        if agent is None:
-            _retry(req, "Not sent: the builder's session is gone, so Muster did not send it")
-            return
-        if agent.get("agent_status") in ("working", "blocked"):
-            _retry(req, "Not sent: the builder was busy, so Muster did not send it")
-            return
-        try:
-            hosts.of(run).prompt(run["pane"], wire)
-        except core.CommandError as caught:  # not proof the prompt did not arrive: the hook's evidence decides
-            core.log("decisions", f"{rid}: {hosts.of(run).NAME} prompt: {caught}")
-    end = time.monotonic() + SEEN_WAIT
-    while not launcher.seen(evidence, sha):
-        if time.monotonic() >= end:
-            _retry(req, "Delivery could not be confirmed")
-            return
-        time.sleep(min(SEEN_POLL, max(end - time.monotonic(), 0)))
+    why = type_prompt(rid, run, wire)
+    if why:
+        _retry(req, why)
+        return
     delivered(transition(rid, ("executing",), "done", outcome=DELIVERED))
 
 
 def _recover(req):
     rid, answer = req["id"], req.get("answer") or {}
     if req["kind"] == "design":
-        _answer_approval(req)
+        if (req.get("intent") or {}).get("typed"):
+            _type_design(req, recovering=True)
+        else:
+            _answer_approval(req)
     elif req["kind"] == "build" and ("text" in answer or answer.get("action") == "send-back"):
         _feedback_from_build(req)
     elif req["kind"] == "build":

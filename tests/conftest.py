@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -10,11 +11,14 @@ from muster import config, core
 import muster.hosts.orca as orca
 
 # Hermes's own launcher puts its checkout root on sys.path; its venv's editable-install map can predate newer
-# root modules (hermes_yaml). Appended, so this repo's own packages still win.
+# root modules (hermes_yaml). Appended, so this repo's own packages still win. An interpreter without Hermes (this
+# repo's .venv) gets the checkout too: core.display needs Hermes's redactor (agent.redact), and without it those
+# tests fail for a reason that says nothing about muster.
 _hermes = importlib.util.find_spec("hermes_cli")
-_hermes_root = str(Path(_hermes.origin).parent.parent) if _hermes and _hermes.origin else None
-if _hermes_root and _hermes_root not in sys.path:
-    sys.path.append(_hermes_root)
+_hermes_root = (Path(_hermes.origin).parent.parent if _hermes and _hermes.origin
+                else Path(os.environ.get("HERMES_AGENT_DIR") or Path.home() / ".hermes" / "hermes-agent"))
+if (_hermes_root / "agent" / "redact.py").is_file() and str(_hermes_root) not in sys.path:
+    sys.path.append(str(_hermes_root))
 
 REPO_NAMES = ("radicalcandorai", "radicalcandorwebsite", "RC-Data-Tools", "hermes-rc-engineering-intake")
 
@@ -46,6 +50,21 @@ def sandbox(tmp_path, monkeypatch):
         "gh_config_dir": str(bot), "notify_chat_id": "", "worktrees": str(tmp_path / "worktrees"),
     }.items():
         monkeypatch.setitem(config.settings, key, value)
-    monkeypatch.setattr(core, "_adapter", None)
     monkeypatch.setattr(orca, "ROOT", str(tmp_path / "orca-workspaces"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))  # never the operator's ~/.codex (codex.mcp_ids)
     return tmp_path
+
+
+@pytest.fixture
+def standalone_home(sandbox, monkeypatch):
+    """A MUSTER_HOME whose config.toml holds the sandbox settings; the flag is off until load_file or standalone()
+    turns it on, and is restored afterwards."""
+    home = sandbox / "muster-home"
+    home.mkdir()
+    monkeypatch.setenv("MUSTER_HOME", str(home))
+    monkeypatch.setattr(config, "settings", dict(config.settings))
+    monkeypatch.setattr(config, "standalone", False)
+    monkeypatch.setattr(config, "muster_bin", lambda: "/bin/muster")  # under pytest sys.argv[0] sits in .hermes
+    keys = ("repos", "worktrees", "gh_config_dir", "approver_login", "approver_id")
+    (home / "config.toml").write_text("".join(f"{k} = {json.dumps(config.settings[k])}\n" for k in keys))
+    return home

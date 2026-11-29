@@ -32,6 +32,8 @@ def parse(argv):
         ["hook", "done", "https://github.com/o/r/pull/1"],
         ["hook", "duplicate", "494", "same"],
         ["launch", "--cwd", ".", "--branch", "feat/x", "--title", "t", "--brief", "b"],
+        ["launch", "--cwd", ".", "--branch", "feat/x", "--title", "t", "--plan", "p"],
+        ["launch", "--cwd", ".", "--branch", "feat/x", "--title", "t", "--design", "d.md"],
         ["open", "--cwd", ".", "--label", "x"],
         ["recommend", "t_1", "--pr", "u", "--head", "h", "--choice", "send-back", "--review", "r", "--feedback", "f",
          "--activation", "a"],
@@ -73,6 +75,28 @@ def test_main_hook_bug_never_fails_the_agent_but_done_says_so(monkeypatch, argv,
 
     monkeypatch.setitem(sys.modules, "muster.events", types.SimpleNamespace(hook=boom))
     assert cli.main(parse(argv), StubCtx()) == expected
+
+
+def test_a_bug_in_a_subcommand_reaches_the_caller_not_swallowed(monkeypatch):
+    def boom(args):
+        raise AttributeError("bug")
+
+    monkeypatch.setitem(sys.modules, "muster.intake", types.SimpleNamespace(tick=boom))
+    with pytest.raises(AttributeError, match="bug"):  # only a hook swallows a bug (test above)
+        cli.main(parse(["tick"]), StubCtx())
+
+
+WIRED = {"tick": "intake.tick", "recover": "intake.recover", "launch": "adhoc.launch", "flush": "runs.flush",
+         "hook": "events.hook", "cleanup": "cleanup.cleanup", "open": "cleanup.open_workspace",
+         "recommend": "decisions.recommend", "recommend-design": "decisions.recommend_design",
+         "decisions": "inbox.main", "ledger": "inbox.ledger_cmd"}
+
+
+def test_every_subcommand_is_wired_to_its_own_function():
+    assert {name: ".".join(target) for name, target in cli.SUBCOMMANDS.items()} == WIRED
+    for target in WIRED.values():
+        module, fn = target.split(".")
+        assert callable(getattr(importlib.import_module(f"muster.{module}"), fn))
 
 
 def test_root_loads_as_package_and_dispatches(monkeypatch):
@@ -131,6 +155,14 @@ def test_recommend_design_takes_its_choices_and_dispatches_to_decisions(monkeypa
     args = parse(["recommend-design", "t_1", "--proposal", "v1:abc", "--choice", "revise", "--review", "r",
                   "--feedback", "f"])
     assert (args.proposal, args.feedback) == ("v1:abc", "f") and cli.main(args, StubCtx()) == 7
+
+
+def test_launch_takes_an_agent_kind_for_one_run():
+    base = ["launch", "--cwd", ".", "--branch", "feat/x", "--title", "t", "--brief", "b"]
+    assert parse(base).agent is None
+    assert parse([*base, "--agent", "omp"]).agent == "omp"
+    with pytest.raises(SystemExit):
+        parse([*base, "--agent", "gemini"])
 
 
 def test_hook_duplicate_takes_only_same_or_different():

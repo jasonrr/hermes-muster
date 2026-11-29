@@ -1,6 +1,7 @@
 """events: agent hooks in a muster pane turn waits and endings into kanban events.
 
-Registered only by the pane's own --settings file (intake.agent_settings); a no-op in any checkout
+Registered only for the run's own pane: Claude Code's --settings file (muster/claude.py write), Codex's -c hook flags
+(muster/codex.py) or the extension pi and omp load with -e (muster/pi_events.ts); a no-op in any checkout
 without <git dir>/muster-card.json. The gateway notifier turns each block or completion into a
 Telegram ping for the human and a queued agent turn.
 
@@ -353,7 +354,7 @@ def propose(card, file, **issue):
     from . import runs  # lazy: runs imports events at module level
     try:
         if not file:
-            raise ValueError("usage: hermes muster hook propose <file>")
+            raise ValueError(f"usage: {config.muster_name()} hook propose <file>")
         raw = Path(file).read_bytes()
         if len(raw) > PROPOSAL_MAX:
             raise ValueError(f"{file} is {len(raw)} bytes, over {PROPOSAL_MAX}: shorten it")
@@ -463,7 +464,7 @@ def duplicate(link, number, verdict):
     from . import hold  # hold imports events
 
     if not (number or "").isdigit() or verdict not in ("same", "different") or link.get("issue") is None:
-        print("usage: hermes muster hook duplicate <issue number> same|different (from an issue run's worktree)",
+        print(f"usage: {config.muster_name()} hook duplicate <issue number> same|different (from an issue run's worktree)",
               file=sys.stderr)
         return 2
     try:
@@ -486,12 +487,7 @@ def hook(args):
     event = args.event
     payload = {}
     if event not in AGENT_RUN:  # run by the agent from its shell: stdin is no hook payload
-        try:
-            payload = json.loads(sys.stdin.read() or "{}")
-        except ValueError:
-            payload = {}
-        if not isinstance(payload, dict):
-            payload = {}
+        payload = claude.payload(event, sys.stdin.read())
     if claude.ignore(event, payload):
         return 0  # /clear ends a session, but the agent keeps working in the same pane
     core.prepare_env()
@@ -515,6 +511,8 @@ def hook(args):
             return 1
         return 0
     git_dir, link = found
+    if claude.asked_by_shell(event, payload) and not core.adapter(link.get("agent_kind") or "claude").DIALOG:
+        return 0  # the agent's own ask command finished: no answer, its wait card stays open
     progress.hooked(link.get("card"), event, payload)  # the status message's evidence; never raises
     if event == "stop":
         return 0  # fires at every turn end; an issue run has nothing else to do with it
@@ -535,7 +533,7 @@ def hook(args):
     if event == "done":
         match = PR_URL.fullmatch(args.url or "")
         if not match or match.group(1).lower() != link["repo"].lower():
-            print(f"usage: hermes muster hook done https://github.com/{link['repo']}/pull/<n>", file=sys.stderr)
+            print(f"usage: {config.muster_name()} hook done https://github.com/{link['repo']}/pull/<n>", file=sys.stderr)
             return 2
         # A links file from before "branch" was recorded: the branch every intake launch uses.
         branch = link.get("branch") or f"{config.settings['branch_prefix']}{link['issue']}"
@@ -554,7 +552,7 @@ def hook(args):
     from . import runs  # lazy: runs imports events at module level
     card = link["card"]
     try:
-        pin, why = gate(card, git_dir, event, payload, f"{config.hermes_bin()} muster hook propose <file>")
+        pin, why = gate(card, git_dir, event, payload, f"{config.muster_cli()} hook propose <file>")
     except Exception as caught:  # noqa: BLE001 - fail closed, and say why
         pin, why = None, f"muster could not check this approval request: {' '.join(str(caught).split())}"
     if why:

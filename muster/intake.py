@@ -91,14 +91,14 @@ def approved_by(repo, number, auto=None):
     return f"{s['approver_login']} approved issue {repo}#{number} for work by labeling it `{s['label']}`."
 
 
-def brief(repo, number, bug, base="main", auto=None):
+def brief(repo, number, bug, base="main", auto=None, kind="claude"):
     """What the pane agent reads first. Fixed text and numbers only: issue text never enters it."""
     s = config.settings
     bot = (f" `gh` and `git push` act as the login configured in `{core.gh_config_dir()}`." if s["gh_config_dir"] else "")
     return config.prompt("issue-dispatch", repo=repo, number=number, approved_by=approved_by(repo, number, auto),
                          bot=bot, branch=f"{s['branch_prefix']}{number}", base=base, kind="bug" if bug else "feature",
-                         hermes=config.hermes_bin(), workflow=config.workflow_text(),
-                         ask=config.prompt("ask-the-human", hook=f"{config.hermes_bin()} muster hook"),
+                         muster=config.muster_cli(), workflow=config.workflow_text(),
+                         ask=core.ask_text(kind, f"{config.muster_cli()} hook"),
                          setup=config.prompt("dependency-setup"),
                          production=config.production_note(repo)) + "\n"
 
@@ -122,11 +122,6 @@ def timeline(repo, number):
     out = core.run(["gh", "api", "--paginate", "--jq", ".[]",
                f"repos/{repo}/issues/{number}/timeline?per_page=100"])
     return [json.loads(line) for line in out.splitlines() if line.strip()]
-
-
-def agent_settings():
-    """The pane's own agent settings: the muster hooks. Nothing global changes."""
-    return core.adapter().hook_settings(core.hook_cmd())
 
 
 def project_status(repo, number):
@@ -167,7 +162,7 @@ def intake_known(repo, number):
 def links(record, rec):
     return {"card": record["card"], "repo": record["repo"], "issue": record["issue"], "title": record["title"],
             "pane": rec["pane"], "workspace": rec["workspace"], "worktree": rec["path"], "base": rec["base"], "branch": rec["branch"],
-            "host": rec.get("host") or "herdr", "launch_dir": str(core.intake_dir() / record["card"])}
+            "host": rec.get("host") or "herdr", "agent_kind": core.kind_of(rec), "launch_dir": str(core.intake_dir() / record["card"])}
 
 
 def relaunch(record, directory, at):
@@ -176,6 +171,9 @@ def relaunch(record, directory, at):
 
     def save(rec):
         record["launch"] = rec
+        with contextlib.suppress(OSError, ValueError):  # the flush's host check (runs.host_block) owns this key
+            record.update((k, v) for k, v in json.loads((directory / "launch.json").read_text()).items()
+                          if k == "host_blocked")
         core.save_json(directory / "launch.json", record)
 
     at["step"] = "pull requests"
@@ -185,14 +183,15 @@ def relaunch(record, directory, at):
                                        f"nothing to relaunch")
 
     def prepare(rec, git_dir):
-        text = brief(repo, number, record["bug"], rec["base"], record.get("auto"))  # no "auto" before #2
+        text = brief(repo, number, record["bug"], rec["base"], record.get("auto"), core.kind_of(rec))  # no "auto" before #2
         (git_dir / core.BRIEF_FILE).write_text(text)  # the audit copy of what the agent was told
-        Path(rec["settings"]).write_text(json.dumps(agent_settings(), indent=2))
+        core.adapter(core.kind_of(rec)).write(core.hook_cmd(), rec["settings"])
         (git_dir / core.CARD_FILE).write_text(json.dumps(links(record, rec)))
         return text
 
     at["step"] = "launch"
-    state = launcher.ensure(record["launch"], save, directory, prepare, intake_known(repo, number))
+    state = launcher.ensure(record["launch"], save, directory, prepare, intake_known(repo, number),
+                            hook=core.hook_cmd())
     at["step"] = "links"
     core.kanban("comment", card, f"{core.LINKS_PREFIX} " + json.dumps(links(record, record["launch"])))
     # Never fails the launch: what happened is one card comment and one log line.
@@ -225,7 +224,7 @@ def launch(repo, issue, card, event=None, auto=None):
                       "created": issue.get("created_at"),
                       "launch": launcher.plan(card, repo, clone, f"{config.settings['branch_prefix']}{number}", base,
                                      f"{short}#{number}", launcher.agent_name("muster", f"{short}-{number}"),
-                                     config.settings["agent_model"], directory / core.SETTINGS_FILE, "muster", launcher.pane_env())}
+                                     config.model_for(config.settings["agent_kind"]), directory / core.SETTINGS_FILE, "muster", launcher.pane_env())}
             if why:
                 launcher.note(record["launch"], why)
             core.save_json(directory / "launch.json", record)
@@ -378,7 +377,7 @@ def intake(repo, dry=False):
                       f"({'bug' if auto or is_bug(issue) else 'feature'})")
                 continue
             before = int(time.time())
-            task = json.loads(core.run(card_argv(repo, issue, event, auto)))
+            task = json.loads(core.kanban(*card_argv(repo, issue, event, auto)[4:]))
             # The create is idempotent: an existing card comes back with its old created_at,
             # and only a card made just now gets a pane.
             # ...unless a tick was killed between that create and launch()'s first save.

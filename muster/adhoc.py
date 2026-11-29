@@ -2,7 +2,8 @@
 session end and a turn end with a finished pull request become verified kanban events that ping the
 human and wake the agent.
 
-  launch --cwd <clone> --branch <type>/<name> --title <t> --brief <file> [--base <branch>] [--model m]
+  launch --cwd <clone> --branch <type>/<name> --title <t> --brief <file> [--base <branch>] [--model m] [--role coder|debugger] [--verify <command>] [--agent claude|codex|pi|omp]
+      [--plan <file> | --design <file>]   a pipeline run instead of a brief (muster.pipeline)
       (--base defaults to the repos entry's @base, else origin's default branch, else main)
       the ledger card (key run:<repo>:<branch>), then <data dir>/runs/<card>/run.json, then the
       notify+wake subscription, then launcher.ensure: a trusted herdr worktree, an agent pane (its own
@@ -23,6 +24,10 @@ every notify+wake subscription of the card it moved has pinged the human and cla
 that card's newest blocked or completed event. The claim is the gateway's, before the wake runs: it
 proves the human was told, not that the agent's turn ran.
 
+A role run (--role) is walled by its contract (muster.roles). Its hooks only save events; the flush runs
+finish(): a coder's verify command inside the wall, then muster's own commit, push and pull request
+(muster.publish); a debugger's two report files. The role itself never holds a login.
+
 Its saved events are delivered by muster.runs, which calls deliver() and reconcile() here.
 """
 
@@ -30,15 +35,18 @@ import contextlib
 import fcntl
 import json
 import re
+import shlex
+import shutil
 import sys
 import time
 from pathlib import Path
 
-from . import bridge, claude, config, core, decisions, events, hosts, launcher, progress, runs
+from . import bridge, claude, codex, config, core, decisions, events, hosts, launcher, progress, publish, roles, runs, sandbox
 
 IDLE_AFTER = 10 * 60
 BRANCH = re.compile(r"(feat|fix|chore|deps)/[a-z0-9][a-z0-9._-]*")
 ORIGIN = re.compile(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
+DESIGN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.md")
 
 
 def verify(run):
@@ -47,8 +55,10 @@ def verify(run):
     Raises CommandError when git or gh cannot answer: unknown is never success.
     """
     tree = run["worktree"]
-    head = core.run(["git", "-C", tree, "rev-parse", "HEAD"]).strip()
-    dirty = core.run(["git", "-C", tree, "status", "--porcelain", "--untracked-files=no"]).strip()
+    # A role worktree is asked through the git directory recorded at launch, never through its own .git file.
+    git = publish.git_of(run) if run.get("role") else ["git", "-C", tree]
+    head = core.run([*git, "rev-parse", "HEAD"]).strip()
+    dirty = core.run([*git, "status", "--porcelain", "--untracked-files=no"]).strip()
     prs = [pr for pr in json.loads(core.run(
         ["gh", "pr", "list", "-R", run["repo"], "--head", run["branch"], "--state", "all",
          "--json", "url,state,headRefOid,baseRefName,isDraft"])) if pr["state"] in ("OPEN", "MERGED")]
@@ -99,6 +109,8 @@ def deliver(run, entry):
     ledger = events.status(card)
     if ledger == "archived":
         return None
+    if run.get("pipeline") and ledger != "done" and event in ("stop", "idle", "session-end"):
+        return None  # the flush advances a pipeline run (pipeline.advance)
     if event == "proposal":
         events.post_proposal(card, entry["proposal"])
         return None  # a comment is no notifier event: nothing to ack
@@ -106,7 +118,8 @@ def deliver(run, entry):
         events.review(card, entry["proposal"], run.get("title"))
         return None  # wake only: Hermes retries the wake itself, and there is no ping to ack
     if event == "prompt":
-        events.close_wait(directory, event)
+        if not run.get("pipeline"):  # a pipeline owns its wait card (pipeline.page, answered)
+            events.close_wait(directory, event)
         return None
     clear_dead_claim(directory)
     if event == "notification":
@@ -115,16 +128,22 @@ def deliver(run, entry):
         card = runs.wait_card(directory)
         # A wait muster pages itself has no subscription, so no notifier event to ack.
         return card if card and json.loads(core.kanban("notify-list", card, "--json")) else None
+    role = run.get("role")
     if ledger == "done":
+        if role:
+            # A coder's revision after a send-back is published the same way, then re-reviewed as any run's.
+            result, why = finish(run)
+            if not result or "report" in result:
+                return card
         # A late hook, or a redelivery after a kill: its completion still needs its ack. After a delivered
         # send-back a verified revision is a new review card, and that card is the one to ack.
         review, why = decisions.rereview(card, run)
         if why:
             runs.log(f"{card} {event}: no re-review yet: {why}")  # a Stop with a dirty tree is normal mid-work
         return review or card
-    pr, why = verify(run)
+    pr, why = finish(run) if role else verify(run)
     if pr:
-        return complete(run, pr)
+        return complete_report(run, pr) if "report" in pr else complete(run, pr)
     if event == "stop":
         return None  # a turn end is not success, and not a wait: the flush pages if it stays idle
     if event == "idle":
@@ -143,12 +162,14 @@ def deliver(run, entry):
 def reconcile(run):
     """The backstop for a hook that never ran, and the page for an agent that stopped unfinished.
 
-    Only while the ledger is ready, nothing is queued and no wait card is open. The host shows the
-    pane's agent: gone -> session-end; on a dialog -> notification; newly idle -> stop (completes it
+    Only while the ledger is ready, nothing is queued and no wait card is open but one runs.host_block opened. The
+    host shows the pane's agent: gone -> session-end; blocked -> runs.host_block; newly idle -> stop (completes it
     if its pull request is finished, else silent); idle and unchanged for IDLE_AFTER -> idle (pages).
     """
     card, directory = run["card"], runs.run_dir(run["card"])
-    if not run.get("launched") or runs.owned(card) or (directory / core.WAIT_KIND).exists():
+    if not run.get("launched") or runs.owned(card):
+        return
+    if (directory / core.WAIT_KIND).exists() and not run.get("host_blocked"):  # a hook's wait: the hook closes it
         return
     if events.status(card) != "ready":
         return
@@ -156,12 +177,19 @@ def reconcile(run):
     if agent is None:
         runs.enqueue(card, "session-end", "the pane's agent is gone")
         return
-    if agent.get("agent") != core.adapter().KIND:
-        runs.enqueue(card, "session-end", f"the pane runs {agent.get('agent')}, not {core.adapter().KIND}")
+    kind = core.kind_of(run.get("launch"))
+    if agent.get("agent") != kind:
+        runs.enqueue(card, "session-end", f"the pane runs {agent.get('agent')}, not {kind}")
         return
     state, idle_file = agent.get("agent_status"), directory / "idle.json"
-    if state == "blocked":
-        runs.enqueue(card, "notification", "The agent is waiting on a dialog.")
+    if state == "blocked" or run.get("host_blocked"):
+        idle_file.unlink(missing_ok=True)
+
+        def flag(on):
+            with launcher.launch_lock(directory):  # a recover saves run.json under it
+                core.save_json(directory / "run.json", {**runs.load(card), "host_blocked": on})
+        runs.host_block(card, directory, agent, run.get("host_blocked"), flag)
+        return
     if state not in launcher.READY:
         idle_file.unlink(missing_ok=True)
         return
@@ -182,15 +210,152 @@ def reconcile(run):
 
 def footer(run):
     return "\n" + config.prompt("ad-hoc-run", card=run["card"], repo=run["repo"], branch=run["branch"],
-                                base=run["base"], hermes=config.hermes_bin(), workflow=config.workflow_text(),
+                                base=run["base"], workflow=config.workflow_text(),
                                 production=config.production_note(run["repo"]),
                                 setup=config.prompt("dependency-setup"),
-                                ask=config.prompt("ask-the-human", hook=f"{config.hermes_bin()} muster hook --card {run['card']}")) + "\n"
+                                ask=core.ask_text(core.kind_of(run.get("launch")),
+                                                  f"{config.muster_cli()} hook --card {run['card']}")) + "\n"
+
+
+def role_env(card, kind="claude", codex_home=None):
+    """A role pane's env pairs: no gh login at all (muster publishes), git blind to the unreadable home (its config
+    and its ignore file, $XDG_CONFIG_HOME/git/ignore), caches in the run's own folder, and env.sh (role_prepare)
+    sourced by Claude Code before each Bash command. For Codex also TMPDIR, inside the run's cache (the macOS default
+    is outside the wall, and xcrun and clang need one, measured 2026-11-29), and CODEX_HOME (the run's, fixed at
+    launch: run["codex_home"]; this process's only for a record from before), so the Codex the clean pane starts
+    reads the config whose MCP servers muster turned off (codex.mcp_ids)."""
+    cache = runs.run_dir(card) / "cache"
+    pairs = [p for p in launcher.pane_env() if not p.startswith(("GH_CONFIG_DIR=", "GH_TOKEN=", "GITHUB_TOKEN="))]
+    own = [f"TMPDIR={cache / 'tmp'}", f"CODEX_HOME={codex_home or codex.home()}"] if kind == "codex" else []
+    return [*pairs, "GH_TOKEN=", "GITHUB_TOKEN=", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+            f"XDG_CACHE_HOME={cache}", f"XDG_CONFIG_HOME={cache / 'config'}", f"npm_config_cache={cache / 'npm'}",
+            f"CLAUDE_ENV_FILE={runs.run_dir(card) / 'env.sh'}", *own]
+
+
+def role_prepare(run, path, git_dir):
+    """A role run's files before its agent starts; returns its resolved contract. Safe to repeat.
+
+    Where git lives is recorded on the first call, before the agent has run, and never read from the worktree
+    again: muster's own git commands on this worktree use the record (publish.git_of), not the worktree's .git file.
+    The repo's role_prepare command and the list of what is untracked run once, marked by `prepared`: a later run
+    would execute what the agent wrote, with a network.
+    """
+    directory = runs.run_dir(run["card"])
+    pointer = Path(path) / ".git"
+    run.setdefault("tree_git_dir", str(git_dir))
+    run.setdefault("git_dir", str(roles.common_git_dir(run["tree_git_dir"])))
+    run.setdefault("git_pointer", pointer.read_text() if pointer.is_file() else "")
+    contract = roles.resolve(run)
+    for name in ("cache", "scratch", "cache/tmp"):
+        (directory / name).mkdir(parents=True, exist_ok=True)
+    # The role's shell commands find the worktree's tools first, as the verify command does (sandbox.env). Through
+    # Claude Code's CLAUDE_ENV_FILE, not the pane's PATH: that would let a repo's node_modules/.bin/claude replace
+    # Claude itself, outside the wall. Muster's folder: the role cannot change it.
+    tools = ":".join(f"{path}/{tool}" for tool in sandbox.TOOLS)
+    (directory / "env.sh").write_text(f'export PATH={shlex.quote(tools)}:"$PATH"\n')
+    if not (directory / "prepared").exists():
+        command = roles.prepare_command(run["repo"]) or ""
+        if command:
+            sandbox.run(command, path, {**contract, "writes": [str(path), str(directory / "cache")],
+                                        "locked": [f"{path}/.git"],
+                                        "network": list(config.settings["role_prepare_domains"])}, directory, "prepare")
+        # What is untracked before the agent starts (a .venv, node_modules) is never published (publish.stage).
+        listed = sandbox.run("git status --porcelain -z --untracked-files=normal", path, contract, directory, "untracked")
+        core.save_json(directory / "untracked.json", publish.untracked(listed))
+        (directory / "prepared").write_text(command)
+    return contract
+
+
+def role_footer(run, contract):
+    directory = runs.run_dir(run["card"])
+    claude_kind = core.kind_of(run.get("launch")) == "claude"
+    work = directory / ("cache" if contract["prompt"] == "role-coder" else "scratch")
+    # Claude Code's command check refuses some shell lines even inside the wall (design point 7); another kind's shell
+    # puts the worktree's tools first on no PATH muster controls (measured 2026-11-29), so it is told to use their paths.
+    check = "\n" + (config.prompt("role-command-check", work=work) if claude_kind else config.prompt("role-tool-paths"))
+    return "\n" + config.prompt(contract["prompt"], card=run["card"], repo=run["repo"], branch=run["branch"],
+                                base=run["base"], cache=directory / "cache", scratch=directory / "scratch",
+                                verify=run.get("verify") or "", command_check=check) + "\n"
+
+
+def said(text, limit=300):
+    """Agent-written text on its way to a person: one line, whitespace collapsed, capped."""
+    return " ".join(str(text).split())[:limit]
+
+
+def last_line(error):
+    return said((str(error).strip().splitlines() or ["no output"])[-1])
+
+
+def blocked_reason(contract):
+    """The first line of the role's blocked note ("(no reason given)" when empty), or None without one. Never
+    through a symlink: muster can read what the role cannot, and this text reaches a chat."""
+    blocked = Path(contract["blocked"])
+    if not blocked.is_file() or blocked.is_symlink():
+        return None
+    with open(blocked, errors="replace") as note:
+        lines = note.read(4096).strip().splitlines()
+    return said(lines[0]) if lines else "(no reason given)"  # an empty note is still a block
+
+
+def finish(run):
+    """A role run's end check: (result, None) once its contract's `done` holds, else (None, why).
+
+    report: every output exists and is not empty; result is {"report": <the first output>}.
+    verify: stage what the role changed, run the run's verify command inside the role's own wall, then publish
+    (commit, push, pull request) and check the pull request as any run's (verify).
+
+    What will not fix itself is a why (the event is delivered, the idle page tells the human). Only git or gh not
+    answering before the verify command raises, as verify does: unknown is never success, and the flush retries.
+    """
+    contract = roles.resolve(run)
+    reason = blocked_reason(contract)
+    if reason is not None:
+        return None, f"the {run['role']} is blocked: {reason}"
+    if contract["done"] == "report":
+        missing = []
+        for path in map(Path, contract["outputs"]):
+            if path.is_symlink() or not path.is_file() or not path.open(errors="replace").read(4096).strip():
+                missing.append(path.name)
+        if missing:
+            return None, f"not written yet: {', '.join(missing)}"
+        return {"report": contract["outputs"][0]}, None
+    try:
+        publish.guard(run)  # before any git command of muster's own runs on this worktree
+        publish.refuse_merged(run)
+        publish.stage(run)  # before the verify command: what the check writes is not published
+    except core.LaunchError as error:
+        return None, said(error)  # it can name a path the role made
+    try:
+        sandbox.run(run["verify"], run["worktree"], contract, runs.run_dir(run["card"]), "verify")
+    except (core.CommandError, OSError) as error:
+        publish.exclude_untracked(run)
+        return None, f"the verify command failed: {last_line(error)}"
+    publish.exclude_untracked(run)  # what the check wrote stays out of this commit and any later one
+    try:
+        publish.publish(run)
+    except core.LaunchError as error:  # nothing to publish
+        return None, str(error)
+    except core.CommandError as error:  # a refused push will be refused again in a minute: tell the human instead
+        return None, f"publishing failed: {last_line(error)}"
+    return verify(run)
+
+
+def complete_report(run, result):
+    """A run that ends in a report, not a pull request: the card completes with the report's path, and pings."""
+    card = run["card"]
+    if events.status(card) != "done":
+        core.kanban("complete", card, "--summary", f"Root cause written: {result['report']} "
+                                                   f"(the agent wrote repro.sh: read it before you run it)")
+        events.expect(card, "done", "complete")
+    events.close_wait(runs.run_dir(card), "complete")
+    return card
 
 
 def relaunch(run, prepare_text):
     """Every launch step after the card and its subscription, safe to repeat: the run with its pane."""
     card, directory = run["card"], runs.run_dir(run["card"])
+    hook = [*core.hook_cmd(), "--card", card]
 
     def save(rec):
         run["launch"] = rec
@@ -199,9 +364,10 @@ def relaunch(run, prepare_text):
 
     def prepare(rec, git_dir):
         run.update(workspace=rec["workspace"], worktree=rec["path"], pane=rec["pane"])
-        prompt = prepare_text.rstrip() + "\n" + footer(run)
+        contract = role_prepare(run, rec["path"], git_dir) if run.get("role") else None
+        prompt = prepare_text.rstrip() + "\n" + (role_footer(run, contract) if contract else footer(run))
         (directory / "brief.md").write_text(prompt)  # the audit copy of what the agent was told
-        Path(rec["settings"]).write_text(json.dumps(core.adapter().hook_settings([*core.hook_cmd(), "--card", card]), indent=2))
+        core.adapter(core.kind_of(rec)).write(hook, rec["settings"], contract, cwd=rec["path"])
         return prompt
 
     def known(git_dir):
@@ -211,7 +377,7 @@ def relaunch(run, prepare_text):
             return f"run {card}"
         return None
 
-    run["state"] = launcher.ensure(run["launch"], save, directory, prepare, known)
+    run["state"] = launcher.ensure(run["launch"], save, directory, prepare, known, hook=hook)
     run["launched"] = True
     save(run["launch"])
     # The pane runs now: a failed comment must not block it. run.json holds the same links.
@@ -224,17 +390,50 @@ def relaunch(run, prepare_text):
     return run
 
 
-def launch_run(clone, branch, title, brief, base=None, model=None):
+def launch_run(clone, branch, title, brief, base=None, model=None, role=None, verify=None, plan=None, design=None,
+               agent=None):
     """Register the run (card, run.json, subscription), then open its pane. Returns run.json's content.
 
+    plan: a plan file run as a pipeline (muster.pipeline) instead of a brief: a walled coder, the plan's first task.
+    design: an approved design a walled planner turns into the plan first; then as plan.
     Raises LaunchError. After the card exists, a failed step blocks it, which pings the human and wakes the agent.
     """
+    from . import pipeline  # lazy: pipeline imports adhoc at module level
+
     clone = Path(clone).expanduser().resolve()
     if not BRANCH.fullmatch(branch):
         raise core.LaunchError(f"branch {branch!r} is not <feat|fix|chore|deps>/<name>")
     if not title.strip():
         raise core.LaunchError("the title is empty")
-    text = Path(brief).read_text()
+    if role == "reviewer":
+        raise core.LaunchError("--role reviewer runs only inside a pipeline (--plan)")
+    if role == "planner":
+        raise core.LaunchError("--role planner runs only inside a pipeline (--design)")
+    kind = agent or config.settings["agent_kind"]
+    codex_home = None
+    if (role or plan or design) and kind not in ("claude", "codex"):  # pi's and omp's walls land in PR 3
+        raise core.LaunchError(f"--role, --plan and --design run on claude and codex only for now; this run's agent is "
+                               f"{kind} (the agent_kind setting, or --agent claude for this run)")
+    if plan:
+        plan_text = (clone / Path(plan).expanduser()).read_text()
+        tasks = pipeline.parse(plan_text)  # a refused plan creates nothing
+        role, verify, model = "coder", tasks[0]["verify"], tasks[0]["model"]
+    elif design:
+        design_name, design_text = read_design(clone, design)
+        tasks, role, verify, model = [], "coder", "true", pipeline.PLANNER_TIER  # verify: unused until the plan names one
+    if role:
+        contract = roles.get(role)  # raises before any card, like a bad branch
+        if contract["done"] == "verify" and not (verify or "").strip():
+            raise core.LaunchError(f"--role {role} needs --verify: the command that must pass before muster publishes")
+        if contract["done"] != "verify" and verify:
+            raise core.LaunchError(f"--role {role} takes no --verify")
+        if not shutil.which(config.settings["srt_bin"]):
+            raise core.LaunchError(f"--role needs the sandbox runtime: {config.settings['srt_bin']} is not on PATH "
+                                   f"(docs/setup.md#roles)")
+    elif verify:
+        raise core.LaunchError("--verify needs --role")
+    text = (pipeline.coder_brief(tasks[0]) if plan else pipeline.planner_brief(design_name) if design
+            else Path(brief).read_text())
     if not text.strip():
         raise core.LaunchError(f"the brief {brief} is empty")
     origin = core.run(["git", "-C", str(clone), "remote", "get-url", "origin"]).strip()
@@ -244,12 +443,44 @@ def launch_run(clone, branch, title, brief, base=None, model=None):
     repo = match.group(1)
     configured = next((b for slug, (_, _, b) in config.repos().items() if slug.lower() == repo.lower()), None)
     base, why = launcher.base_of(clone, base or configured)
+    chosen = config.model_for(kind, model)
+    if role:  # every tier this run can reach, mapped now: a missing one refuses before any card or worktree
+        reach = {chosen}
+        if plan or design:  # branch fix and standby coder: sonnet; reviewers: reviewer_model; a planner's plan: any tier
+            reach |= {pipeline.FIX_TIER, roles.reviewer_model(repo), *(t["model"] for t in tasks), *(config.TIERS if design else ())}
+        for each in reach:
+            roles.tier(kind, each)
+        chosen = roles.tier(kind, chosen)
+    if role and kind == "codex":  # codex.write refuses both again before each start; here before any card or worktree
+        codex_home = codex.home()  # decided once: every session of this run, wherever it starts, uses it
+        codex.mcp_ids(codex_home)  # raises on a Codex config that does not parse
+        try:
+            core.run(["git", "-C", str(clone), "cat-file", "-e", f"origin/{base}:.codex"])
+        except core.CommandError:
+            pass
+        else:  # the untrusted-folder alternative: issue #119
+            raise core.LaunchError(f".codex is on origin/{base}: a Codex role cannot be walled in a repository that "
+                                   f"ships Codex settings (they can widen the wall). Run this role with --agent claude")
+    if design:  # the worktree is cut from the base: the planner would read the base's copy
+        try:
+            published = core.run(["git", "-C", str(clone), "show", f"origin/{base}:docs/decisions/{design_name}"])
+        except core.CommandError:
+            published = None  # not on the base yet: muster's first commit carries it
+        if published is not None and published != design_text:
+            raise core.LaunchError(f"docs/decisions/{design_name} on origin/{base} differs from the file given: "
+                                   f"push the approved version first")
+        try:  # a plan of that name already there: the planner's file would collide with it
+            core.run(["git", "-C", str(clone), "cat-file", "-e", f"origin/{base}:docs/plans/{design_name}"])
+        except core.CommandError:
+            pass
+        else:
+            raise core.LaunchError(f"docs/plans/{design_name} is already on origin/{base}: use --plan with it")
     # Every input is checked before the card: the plan refuses a bad branch or agent name.
     name = launcher.agent_name("run", f"{repo.split('/', 1)[1]}-{branch.split('/', 1)[1]}")  # one branch, two repos
-    plan = launcher.plan(None, repo, clone, branch, base, title[:40], name,
-                     model or config.settings["agent_model"], "", "run", launcher.pane_env())
+    rec = launcher.plan(None, repo, clone, branch, base, title[:40], name,
+                        chosen, "", "run", launcher.pane_env(), kind=kind)
     if why:
-        launcher.note(plan, why)
+        launcher.note(rec, why)
     runs.runs_dir().mkdir(parents=True, exist_ok=True)
     with open(runs.runs_dir() / "launch.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # hermes' idempotency check is not atomic
@@ -261,10 +492,20 @@ def launch_run(clone, branch, title, brief, base=None, model=None):
         # A card made before this call, or in the same second by a launch that already registered it.
         if task["created_at"] < before or (directory / "run.json").exists():
             raise core.LaunchError(f"{repo} {branch} already has run {card} ({task.get('status')}); "
-                                   f"use a new branch, or `hermes muster recover {card}`")
-        plan.update(owner=card, settings=str(directory / "settings.json"))
+                                   f"use a new branch, or `{config.muster_name()} recover {card}`")
+        rec.update(owner=card, settings=str(directory / "settings.json"))
         run = {"card": card, "repo": repo, "clone": str(clone), "branch": branch, "base": base, "title": title,
-               "launch": plan}
+               "launch": rec}
+        if role:
+            rec.update(tools=list(roles.get(role)["tools"]), env=role_env(card, kind, codex_home))
+            run.update(role=role, verify=verify, **({"codex_home": str(codex_home)} if codex_home else {}))
+        if plan or design:  # before run.json, the commit point: a pipeline run never exists without its state
+            run["pipeline"] = True
+            pipeline.save(card, pipeline.new_state(tasks, design=design_name if design else None))
+            if plan:
+                (directory / "plan.md").write_text(plan_text)  # audit copy
+            else:
+                (directory / "design.md").write_text(design_text)  # what pipeline.place_design writes to the worktree
         core.save_json(directory / "run.json", run)
         (directory / "caller-brief.md").write_text(text)  # what a recover rebuilds the brief from
     step = "subscribe"
@@ -273,7 +514,11 @@ def launch_run(clone, branch, title, brief, base=None, model=None):
             launcher.topic(card, repo, title, branch=branch)  # never raises; the subscription names the topic
             core.subscribe(card, card)
             step = "launch"
-            run = relaunch(run, text)
+            if plan or design:
+                pipeline.begin(run, pipeline.load(card))
+                run = runs.load(card)
+            else:
+                run = relaunch(run, text)
     except BaseException as error:  # a killed launch (Ctrl-C, a caller's timeout) still blocks its card
         step = run["launch"].get("phase") or step if step == "launch" else step
         reason = f"launch failed at {step}: {' '.join(str(error).split()) or type(error).__name__}"
@@ -287,12 +532,39 @@ def launch_run(clone, branch, title, brief, base=None, model=None):
     return run
 
 
+def read_design(clone, design):
+    """(file name, text) of a design file, or LaunchError: checked before any card."""
+    from . import pipeline  # lazy: pipeline imports adhoc at module level
+
+    source = clone / Path(design).expanduser()
+    if not DESIGN_NAME.fullmatch(source.name):
+        raise core.LaunchError("the design's file name must be plain and end in .md")
+    try:
+        text = source.read_text()
+    except (OSError, UnicodeDecodeError) as error:
+        raise core.LaunchError(f"the design {design} cannot be read: {error}") from None
+    if not text.strip():
+        raise core.LaunchError(f"the design {design} is empty")
+    if len(text.encode()) > pipeline.PLAN_MAX:
+        raise core.LaunchError(f"the design {design} is over 256 KB")
+    return source.name, text
+
+
 def launch(args):
+    plan, design = getattr(args, "plan", None), getattr(args, "design", None)
+    given = "--plan" if plan else "--design" if design else None
+    why = ("give one of --brief, --plan or --design" if len([x for x in (args.brief, plan, design) if x]) != 1
+           else f"{given} takes no --role, --verify or --model: the plan names them"
+           if given and (getattr(args, "role", None) or getattr(args, "verify", None) or args.model) else None)
+    if why:
+        print(f"muster launch: {why}", file=sys.stderr)
+        return 1
     core.prepare_env()
     config.require()
     try:
         run = launch_run(args.cwd, args.branch, args.title, args.brief, args.base,
-                         args.model)
+                         args.model, getattr(args, "role", None), getattr(args, "verify", None), plan, design,
+                         getattr(args, "agent", None))
     except runs.ERRORS as error:
         print(f"muster launch: {' '.join(str(error).split())}", file=sys.stderr)
         return 1
@@ -319,6 +591,23 @@ def recover(card, resend=False, adopt=False):
             run = runs.load(card)
             step = "card"
             status = launcher.recoverable(card)
+            if run.get("pipeline"):
+                from . import pipeline  # lazy: pipeline imports adhoc at module level
+
+                step = "launch"  # a launch that failed before its first session: launched is false, the flush waits
+                pipeline.begin(run, pipeline.load(card))
+                state = pipeline.load(card)
+                for rec in state["sessions"]:  # launcher.ensure reads these keys, as for any run
+                    if (rec.get("prompt") or {}).get("state") not in hosts.DELIVERED:
+                        rec["resend"] = rec.get("resend", False) or resend
+                        rec["adopt"] = rec.get("adopt", False) or adopt
+                pipeline.ensure_sessions(run, state)
+                run["launched"] = True  # a crash between "prompt delivered" and this save left nothing to advance it
+                core.save_json(directory / "run.json", run)
+                if status == "blocked":
+                    core.kanban("unblock", card)
+                print(json.dumps({"card": card, "state": "resumed; the flush advances the pipeline"}))
+                return 0
             if "launch" not in run:
                 # A run from before launch records: what it delivered is not recorded. Only a person may
                 # adopt it, and a live agent in its pane then counts as an unknown delivery. Such a run was
@@ -327,8 +616,8 @@ def recover(card, resend=False, adopt=False):
                     raise launcher.LaunchFailure("refused", f"run {card} predates launch records. Check its "
                                                         f"worktree and pane, then recover with --adopt")
                 plan = launcher.plan(card, run["repo"], run["clone"], run["branch"], run["base"], run["title"][:40],
-                                 launcher.agent_name("run", run["branch"].split("/", 1)[1]), config.settings["agent_model"],
-                                 directory / "settings.json", "run", launcher.pane_env())
+                                 launcher.agent_name("run", run["branch"].split("/", 1)[1]), config.model_for("claude"),
+                                 directory / "settings.json", "run", launcher.pane_env(), kind="claude")
                 plan["host"] = "herdr"  # a run from before launch records lives in herdr, whatever the setting says now
                 plan["path"] = plan["planned"] = hosts.get("herdr").worktree_path(run["clone"], run["branch"])
                 live = hosts.of(plan).agent(run["pane"]) if run.get("pane") else None
@@ -341,7 +630,7 @@ def recover(card, resend=False, adopt=False):
                 raise launcher.LaunchFailure("refused", f"{prs[0]} is already open or merged from {run['branch']}; "
                                                     f"nothing to relaunch")
             # The recorded env pairs were fixed at launch; the hermes homes may have moved since.
-            run["launch"]["env"] = launcher.pane_env()
+            run["launch"]["env"] = role_env(card, core.kind_of(run["launch"]), run.get("codex_home")) if run.get("role") else launcher.pane_env()
             if resend:
                 run["launch"]["resend"] = True
             if adopt:
@@ -376,14 +665,11 @@ def hook(args):
         core.prepare_env()
         return events.propose(card, args.url)
     try:
-        try:
-            payload = json.loads(sys.stdin.read() or "{}")
-        except ValueError:
-            payload = {}
-        if not isinstance(payload, dict):
-            payload = {}
+        payload = claude.payload(event, sys.stdin.read())
         if claude.ignore(event, payload):
             return 0  # /clear ends a session, but the agent keeps working in the same pane
+        if claude.asked_by_shell(event, payload) and not core.adapter(core.kind_of(runs.load(card).get("launch"))).DIALOG:
+            return 0  # the agent's own ask command finished: no answer, its wait card stays open
         progress.hooked(card, event, payload)  # the status message's evidence; never raises
         if event == "permission":  # before the gate and the outbox: it waits, and prints only a decision
             core.prepare_env()
@@ -399,7 +685,7 @@ def hook(args):
         core.prepare_env()
         try:
             pin, why = events.gate(card, runs.run_dir(card), event, payload,
-                                   f"{config.hermes_bin()} muster hook --card {card} propose <file>")
+                                   f"{config.muster_cli()} hook --card {card} propose <file>")
         except Exception as error:  # noqa: BLE001 - fail closed, and say why
             pin, why = None, f"muster could not check this approval request: {' '.join(str(error).split())}"
         if why:
@@ -418,6 +704,8 @@ def hook(args):
                 why = events.unsaved(pin, error)  # an unsaved approval dialog would be one no card tracks
                 runs.log(f"{card} hook {event}: approval request denied: {why}")
                 return events.deny(why)
+        if runs.load(card).get("role"):
+            return 0  # saved, not delivered: the finish runs the verify command, which no 30 s hook can wait for
         runs.drain(card)
     except Exception as error:  # a hook must never crash the agent; the flush retries what was saved
         with contextlib.suppress(Exception):

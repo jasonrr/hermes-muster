@@ -1,3 +1,5 @@
+import shlex
+
 import pytest
 
 import muster.config as config
@@ -5,7 +7,7 @@ import muster.core as core
 import muster.hosts.orca as orca
 import muster.launcher as launcher
 from tests.fake_orca import OrcaWorld
-from tests.test_launch import ensure, last, new_rec
+from tests.test_launch import HOOK, ensure, last, new_rec
 
 
 @pytest.fixture
@@ -31,6 +33,17 @@ def w(tmp_path, monkeypatch):
 
 def calls(w, *verb):
     return [c for c in w.calls if isinstance(c, list) and c[:len(verb)] == list(verb)]
+
+
+@pytest.mark.parametrize("kind", config.KINDS)
+def test_each_kind_is_typed_after_its_exported_env(w, kind):
+    w.kind = kind
+    rec = new_rec(w, kind=kind)
+    assert ensure(w, rec) == "working"
+    adapter = core.adapter(kind)
+    exported, line = w.typed[0].split("; ", 1)
+    assert shlex.split(exported) == ["export", "GH_TOKEN=", *adapter.env(HOOK)]
+    assert shlex.split(line) == adapter.command("opus", HOOK, rec["settings"], cwd=rec["path"])
 
 
 def test_a_fresh_orca_launch_types_claude_then_delivers_the_brief(w):

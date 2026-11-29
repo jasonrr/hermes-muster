@@ -98,7 +98,7 @@ def test_live_new_branch_start_and_remove(clone):
         made = orca.create_worktree(clone, "muster-live/1", "main", orca.worktree_path(clone, "muster-live/1"), "l")
         name = f"muster-live-{secrets.token_hex(3)}"
         p = orca.open_tab(made["workspace"], made["path"], "l", [], name)
-        orca.start_agent(name, "claude", p, ["--model", "haiku"], [])
+        orca.start_agent(name, "claude", p, ["claude", "--model", "haiku"], [])
         # a worktree of a trusted repo: no dialog, Claude starts idle
         assert orca.agent(p)["agent_status"] in orca.READY
     finally:

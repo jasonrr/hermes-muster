@@ -218,3 +218,92 @@
 - A live check run with the desktop window open does not cover the headless runtime (`orca serve`): pane titles need a renderer → run host live checks in every runtime mode the operator will use.
 - A live test that worked only because Orca happened to be quick (a git-made checkout removed or opened at once) hid a launch bug: Orca finds a checkout git made about 16 s later, with no rescan command → wait for a host's discovery on the shared step (open_tab), and have live tests follow the real flow (open a terminal) rather than shortcut it.
 - A live test on a fresh untrusted repo leaned on Orca reporting Claude's trust dialog, which it does only sometimes → run live agents in a repo Claude already trusts, as real runs do (worktrees inherit the repo's trust), and leave the dialog mapping to the fake.
+
+## activate-alert-pr-link (2026-11-14)
+
+- A link saved only in a card's body (the Activate card's "ledger … | <url> | head …") never reaches the human: Hermes's needs-input alert shows just the title and the block reason → anything the human must act on from the alert goes in the block reason.
+
+## herdr-core-host (PR #84, 2026-11-19)
+
+- A mutation check made with macOS `sed -i` (no backup suffix) edits nothing and the "failing" test still passes, so the check looks done and proves nothing → use `sed -i ''` and confirm the edit with `git diff --stat` before reading the test result.
+- Probing the host CLI live during planning (hidden throwaway terminals) settled every shape the fake needed before any code; the probes a reviewer then asked for (a dialog after typing, name reuse, status stability) took one command each → probe live while planning, and again whenever a reviewer names an unverified shape, instead of hedging in code.
+- A one-shot planning probe read `hc get` on a just-started shell (no `foreground`) and the plan generalised it to "foreground only while a program runs"; a moment later hc reports the shell itself as foreground, which would have refused every launch → probe a state after it settles, not only at the instant of creation, and let the opt-in live test run before the docs task.
+- The plan typed `export K=V; claude` into a host shell to copy Orca's flow. On a host whose shell is a pane a person keeps using, the run's identity overrides (GH_TOKEN=, GH_CONFIG_DIR) outlived the agent and would have made the person's own gh calls act as the bot. → Pass an agent's env as `env K=V <agent>`, so it ends with the agent. Check first that the host still detects an env-launched agent (hc does).
+
+## clarify-attempt-text-response (2026-11-19)
+
+- A Hermes name with no leading underscore (`resolve_text_response_for_session`) was still deleted without notice, because it was never on Hermes's published plugin list (`website/docs/developer-guide/plugins/public-api.md`) → check a name against that list, not its underscore, before relying on it; the other clarify calls muster makes (`register`, `wait_for_response`, `get_pending_for_session`, `clear_session`, `attempt_text_response`) are unlisted too.
+- `tests/test_hermes_private.py` reads the local `~/.hermes/hermes-agent` checkout, so it fails on unchanged main whenever that checkout drifts (here `send_clarify` and `send_document` shapes) → run it on origin/main before blaming your diff.
+
+## standalone-muster (PR #89, 2026-11-21)
+
+- argparse with `exit_on_error=False` still calls `error()` for missing args but raises `ArgumentError` for a bad `choices=` value → a parser meant to raise one error type needs both the `error()` override and an `ArgumentError` catch.
+- A second implementation of a Hermes CLI (the file ledger) matched the contract test but diverged on untested fallbacks (thread-less subscription matching, #90) → name the CLI's fallback rules in the plan, or the contract test, when cloning a CLI.
+- A CLI answer path built on `decisions.answer_part` must skip "duplicate" slots as the channels do, and the channels' "covered Approval" rule lives only in `gateway.S.covered` (memory) → any new decision surface has to re-derive it from `decisions.approval_slot`; a public helper in decisions.py would stop the drift.
+- Standalone `runs.acked` returning True made `runs.flush` mark a run `closed` the moment its card was done, and the plan used "not closed" as "review pending" → under Hermes `closed` meant "the wake was delivered"; when a backend has no notifier, a delivery flag cannot stand in for "reviewed". Key a review queue on the review artifact (a build request), not on delivery state.
+- A file-per-record store keyed by a CLI argument (`ledger.load(card)`) was a path traversal until review → validate ids against the generator's shape at the one load function, the way `inbox.ID` guards request ids.
+- Three reviewers running pytest at once on one machine starved each other (the hermes-param contract tests never finished for two of them) → tell parallel reviewers to run only the files-scoped tests, and run the slow full suite once in the controller.
+
+## role-contracts (2026-11-28)
+
+- `diff.ignoreSubmodules=all`, set so muster's git starts nothing inside a directory an agent made, also hides staged gitlinks from `git diff --cached --raw` → the nested-repository refusal never fired, and its unit test passed only because it fed a faked `--raw` string. A check that must see gitlinks passes `--ignore-submodules=none` on the command line; test it against a real nested repository.
+- Muster reads files an agent wrote (`BLOCKED.md`, report files) with the operator's reach, which is wider than the agent's → an agent can symlink a file it cannot read and have muster paste its first line into a chat. Never follow a symlink when reading agent-written text that leaves the machine.
+- Run inside a muster pane (`MUSTER_PANE` set), `tests/test_standalone_e2e.py` fails ("a builder pane cannot answer its own request"), and in this Herdr desktop session `tests/test_bridge.py`'s two self-SIGTERM tests hang, on unchanged main too → run the suite with `env -u MUSTER_PANE` and `-k "not sigterm and not pane_answering_as_the_hook"` there, and say so.
+- `srt` refuses a blocked HTTP request with its proxy's own `403` (`X-Proxy-Error: blocked-by-allowlist`), and `curl -s` exits 0 on any HTTP reply → the live attack "internet by address" reported an escape that was a refusal. A network attack must use `curl -f` (or check the status code and remote IP) before "it answered" counts as "it got out".
+- `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` in a session's settings `env` forces the permission mode back to default (Claude Code 2.1.332 prints "Permission mode forced to default" only on stderr), and the Bash tool then lost `GIT_CONFIG_GLOBAL` → an interactive role pane prompted and paged the human, and `claude -p` (where a prompt silently becomes a denial) hid it from the live test. Pair `dontAsk` with `permissions.denyInsteadOfPrompting` and assert the warning is absent.
+- In `dontAsk`, Claude Code refuses Bash commands its safety check flags (long compound commands, ones setting `PYTHONPATH`), even inside an allowed sandbox path, and `claude -p` probes with short commands all pass → a role whose only write path is the shell can fail on how the model phrases one command; test roles with a real interactive pane, not only `-p`.
+
+## role-pane-path-and-dialog (2026-11-28)
+
+- The operator's shell PATH held another project's `.venv/bin` (`python`, `pyright-langserver`) inside the home folder → in a role pane `python` resolved there and was unreadable behind the wall, and the language server on PATH is what made Claude Code offer its pyright plugin. Look at what the pane's inherited PATH actually resolves before blaming the wall or the prompt.
+- Putting the worktree's tool folders on the pane's own PATH also changes how the pane finds `claude` → a repo whose dependencies ship `node_modules/.bin/claude` would start that binary, unsandboxed. Change the PATH of the agent's commands only (Claude Code's `CLAUDE_ENV_FILE`), never the PATH that launches the agent.
+- A role-only `CLAUDE_CONFIG_DIR` looked like the way to give roles their own Claude Code config, but the macOS Keychain sign-in belongs to the default config folder → `claude -p` there answers "Not logged in". Probe sign-in before designing around a separate config folder.
+
+## role-clean-env (2026-11-28)
+
+- On herdr-core a variable exported in the shell that runs `muster launch` never reaches the pane even without `env -i` (hc starts its own login shell; a probe terminal showed `MUSTER_MARKER` absent), while what the operator's rc files export does (`OPENAI_API_KEY` set in a plain hc shell) → a live "marker" check for env leaks must look at names the pane's own shell exports, not one set in the launching shell, or it passes before the fix too.
+- Claude Code adds its own variables to every Bash command (`CLAUDE_CODE_*`, `AI_AGENT`, `GIT_EDITOR`, `SHELL`, `TMPDIR`) and its sandbox adds proxy and `GIT_CONFIG_*` ones, so a role command's `env` is longer than the allowlist muster passes → compare an `env | cut -d= -f1` list against the operator's own exported names, not against the allowlist.
+
+## role-pipeline (PR #102, 2026-11-28)
+
+- A plan's Verify line named a test file whose tests hang (`tests/test_bridge.py`, the SIGTERM tests) → the implementer's run never ended; a Verify command must be one the planner has run to its end, with the suite's standing `-k` filter.
+- An exclude pathspec naming a path the repo ignores makes `git add` refuse the whole stage → build such lists from what git reports now, not from a list saved earlier, and test staging against a real repository.
+- A walled coder told only "git add fails" concluded it could not remove a tracked file → say what muster does with each kind of change (edits, new files, deletions), not only what the role cannot do.
+- A transition saved in two steps (index, then step) left states no step function expects → one save per transition, sessions started by a function the next flush can call again.
+- An unfamiliar repo stops the first role session at Claude Code's trust dialog → the first run in a new repo needs a person at the pane once.
+- A reviewer's output file was opened with a plain `open` and parsed with `json.loads` → a FIFO or 60,000 brackets from one misled agent froze or aborted the flush for every run; a file an agent wrote is opened non-blocking, size-checked, and parsed with RecursionError caught.
+- An expected-failure list made the suite green and hid two tests failing for a real reason (a changed private Hermes shape) → triage such a list by cause before adding to it (issue 103).
+- A human's Skip was recorded only by the action it led to → a crash or a failed publish between the two un-did the answer; save the answer as state the step reads, then act.
+- A wall that allows a folder allows every file in it → the role's wall is not the commit's filter; muster checks the staged paths against what the step may produce before it commits.
+
+## stuck-runs-visible (issues 95 and 96, 2026-11-29)
+
+- A check that reads the host each flush opened its card the moment the host said "blocked" → it pre-empted the agent's own hook, whose questions and buttons were then lost; a second signal for the same event waits one flush for the first.
+- "Not blocked" was computed as the absence of "blocked" → a vanished pane read as recovered and archived the only card; act only on a positive reading.
+- A list that hides a slot and an answer that counts slots derived "which slots" separately → the human's choice was dropped as a duplicate while the command reported success; one function gives the slots to both.
+
+## test-suite-audit (PR #111, 2026-11-29)
+
+- A list of "known failures" marked non-strict xfail hid tests that failed only under the wrong interpreter → the two real alarms on it (Hermes had reshaped a private name muster writes) were muted with them; a test that cannot run in an environment fails or skips with its reason, never joins a list.
+- A drift test read the Hermes source for a string that could appear anywhere in the file → it stayed green through three shape changes that would break the call; check the structure the call depends on (the class's bases, the signature, no override).
+- A helper thread looped until the code under test did something → when that code broke, the test hung for hours and swallowed SIGTERM instead of failing; every wait in a test has a bound.
+- A workaround was updated to a private shape that only newer Hermes has → the declared minimum version silently became wrong; a change to hermes_private.py checks the oldest tag `requires_hermes` allows.
+- Parallel reviewers and mutation agents shared one worktree → one saw another's temporary mutation as a failure; each gets its own checkout.
+
+## agent-kinds (PR #112, 2026-11-29)
+
+- A harness's first start in a new worktree can show a dialog the host reports as "no agent" (Codex: "Trust this folder?") → the launch times out as "not ready"; start it with the folder already trusted, and test a first launch live, not only in a folder the harness has seen.
+- A macOS permission dialog can block every process of a CLI at once (Codex, even `--version`, for 15 minutes) → a hang across unrelated commands is the machine, not the change; ask the human to look at the screen.
+- `core.prepare_env` puts `~/.local/bin` first on PATH → a test wrapper named `muster` earlier on PATH is not what hooks run; a live test of hook code must point `config.muster_bin` at the wrapper.
+- An agent with its own question UI (Codex) will use it unless the brief forbids it → the host keeps saying "working" and no card opens; the brief must name the one way to ask.
+- A harness that binds extensions again in each sub-agent (omp) sends the sub-agent's events as the run's → check `ctx.agent.kind` before trusting an extension event.
+- A check that types into a pane needs the same guards as the dialog path it replaces (stale version, already answered, never twice on recovery) → list the dialog path's refusals first and port each one.
+
+## codex-roles (PR #120, 2026-11-29)
+
+- A harness that saves its login by rename (Codex `auth.json`) cannot share it through a symlink in a per-run home → the copy goes stale or signs the original out; read how the login is written before designing a per-run home.
+- A value read from the environment at several moments of one run (`CODEX_HOME`) differs between the launch shell, cron and recover → the pane, the wall and the server list disagree; decide it once at launch and save it on the run.
+- Resolving a writable path to its real path turns a folder the agent can replace with a link into a write grant on the link's target → refuse a writable path that is itself a link before resolving anything.
+- A fix for one review finding introduced a worse one (the real-path rule) → a fix to a wall gets its own re-review with a live probe, every time.
+- `gh pr view` prints a hint to stdout in some states → take fields with `--json … -q` and never the last line.
+- A shell helper with a short timeout moves a slow command to the background and returns nothing → give `muster tick` and other slow commands an explicit timeout.

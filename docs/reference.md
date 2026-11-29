@@ -11,7 +11,7 @@ chat behavior see [channels](channels.md).
   [questions and permissions](#questions-and-permission-prompts), [design approval](#design-approval),
   [build review and merge](#build-review-and-merge)
 - [Cards](#cards) · [Recovery](#recovery) · [Cleanup](#cleanup) · [Prompts](#prompts) ·
-  [Security and disclosure](#security-and-disclosure)
+  [Security and disclosure](#security-and-disclosure) · [Decisions (standalone)](#decisions-standalone)
 
 ## Commands
 
@@ -21,7 +21,7 @@ You run few of these by hand. Cron runs `tick`, `cleanup` and `flush`; your Herm
 | Command | Run by | What it does |
 |---|---|---|
 | `hermes muster tick [--dry-run]` | cron, every minute | Starts newly approved issues. `--dry-run` checks the setup and launches nothing. |
-| `hermes muster launch --cwd <dir> --branch <type>/<name> --title "<title>" --brief <file> [--base <branch>] [--model <model>]` | Hermes agent | Starts an [ad-hoc run](#ad-hoc-runs). |
+| `hermes muster launch --cwd <dir> --branch <type>/<name> --title "<title>" --brief <file> [--base <branch>] [--model <model>] [--agent claude|codex|pi|omp] [--role coder|debugger] [--verify "<command>"] [--plan <file> | --design <file>]` | Hermes agent | Starts an [ad-hoc run](#ad-hoc-runs). `--brief`, `--plan` and `--design` are alternatives: give one of the three. |
 | `hermes muster open --cwd <dir> --label "<label>"` | Hermes agent | Opens an [analysis workspace](#analysis-workspaces). |
 | `hermes muster recover <card> [--resend] [--adopt]` | you | Retries a failed launch. See [recovery](#recovery). |
 | `hermes muster cleanup [--dry-run]` | cron, every 5 minutes | Removes finished workspaces. `--dry-run` reports what it would do. |
@@ -40,8 +40,8 @@ To read any card: `hermes kanban --board <board> show <card> --json`.
 2. Within a minute, `tick` checks the issue's timeline: the newest event for the label must come from
    `approver_login` with `approver_id`. A label applied or re-applied by anyone else refuses the issue.
    Each approving label event makes one ledger card, so re-applying the label later starts a new run.
-3. Muster creates a worktree (herdr's, or Orca's) on branch `<branch_prefix><issue number>`, cut from the base branch,
-   starts Claude Code in it, and submits the brief as its first prompt. Issue text never enters the brief:
+3. Muster creates a worktree (herdr's, Orca's or herdr-core's) on branch `<branch_prefix><issue number>`, cut from the base branch,
+   starts the run's agent (Claude Code, Codex, pi or omp; `agent_kind`) in it, and submits the brief as its first prompt. Issue text never enters the brief:
    the builder reads the issue with `gh` and treats it as data.
    Muster installs no dependencies, in this route or the ad-hoc one. The brief's "Dependency setup" section
    makes setup the builder's job: it finds the repository's own setup, waits for a run already going in the
@@ -66,7 +66,8 @@ Your Hermes agent's `muster:dispatch` skill writes your request to a brief file 
 - **Branch:** must match `(feat|fix|chore|deps)/<name>`, with a name of lowercase letters, digits, `.`,
   `_` and `-`. Each branch can be used for one run only.
 - **Base:** `--base`, else the repository's `@base` in `repos`, else origin's default branch.
-- **Model:** `--model`, else `agent_model`.
+- **Model:** `--model`, else `agent_model`; for a role or pipeline on a kind other than claude, `haiku`/`sonnet`/`opus` go through `model_tiers`.
+- **Agent:** `--agent`, else `agent_kind`. A role (`--role`, `--plan`, `--design`) on pi or omp is refused before any card.
 - **Output:** the run as JSON (exit 0), or the reason on stderr (exit 1). A failed step blocks the card;
   the retry is yours with `recover`.
 - **Brief:** your brief, then a footer naming the card, branch and base, the same "ask the human" and
@@ -76,6 +77,85 @@ Your Hermes agent's `muster:dispatch` skill writes your request to a brief file 
   is finished when exactly one open or merged, non-draft pull request goes from the branch into the base,
   its head is the worktree's HEAD, and no tracked file has uncommitted changes. If the builder sits idle
   for 10 minutes without that, a wait card tells you.
+
+#### Roles
+
+`--role coder --verify "<command>"`: the agent can read and write its worktree and nothing else, has no network
+and no GitHub login. When it ends a turn, the next flush (within a minute) stages what it changed, then runs the
+verify command inside the same wall. If it passes, muster commits what was staged, pushes the branch and opens the
+pull request; the card then completes as any run's. If it fails, nothing is published and nothing tells the agent:
+you are paged after ten idle minutes with the last line of the command's output.
+
+`--role debugger`: the agent cannot change the worktree and has no Edit tool (on Claude Code; on Codex the profile alone walls file edits); file writes reach only its
+`scratch` and cache folders. It is finished when
+`root-cause.md` and `repro.sh` exist in the run's `scratch` folder (`<data dir>/runs/<card>/scratch`); the card
+completes with the report's path. No pull request is made. Its worktree and branch stay until you remove them.
+The agent wrote `repro.sh`: read it before you run it.
+
+A role pane's Claude starts with nothing inherited from your terminal: no variable your shell or its rc files export
+reaches it or its commands. Its environment is `PATH`, `HOME`, `TERM` and `LANG` from the pane's shell, muster's
+own (`MUSTER_HOME` or `HERMES_HOME`, `MUSTER_PANE`), empty `GH_TOKEN` and `GITHUB_TOKEN`, git pointed away from
+your config (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), and caches and config in the run's own folder
+(`XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `npm_config_cache`), plus what Claude Code and its sandbox set themselves.
+On Claude Code, every shell command the agent runs has the worktree's `.venv/bin` and `node_modules/.bin` first on `PATH`, in the
+order the verify command has them, so a command finds the same program in the pane and in muster's check. Muster
+writes that `export` to `<data dir>/runs/<card>/env.sh` and passes it as Claude Code's `CLAUDE_ENV_FILE`, which
+Claude Code runs before each Bash command. Claude itself is still found on the pane shell's `PATH`, so a
+`claude` that the repo's dependencies install cannot replace it. Claude's sign-in is read
+from the macOS Keychain, so none of it has to be exported. A Codex role pane also gets `TMPDIR` (the run's `cache/tmp`) and `CODEX_HOME`. `CLAUDE_ENV_FILE` is Claude Code's alone: a Codex role is told to run the worktree's tools by path.
+
+`--role reviewer` is not a launch flag; only a pipeline run starts one. It has the debugger's wall (reads the
+worktree and git, writes only its `scratch` and cache folders, no network, no Edit tool) plus loopback: it can
+reach every port this machine serves on loopback, also a server running outside the wall. Its model is
+`reviewer_model` (default `sonnet`, per repo, see [setup](setup.md#roles)).
+
+`--role planner` is not a launch flag either; a `--design` run starts one. It reads the worktree and git and writes
+only `docs/plans/` and its `scratch` and cache folders. It has no network, loopback included. It writes the plan
+the design calls for and no code.
+
+What the wall does not cover:
+
+- A role can read the disk outside your home folder and muster's own folders. Anything a coder can read can end up
+  in the commit muster pushes.
+- Muster publishes every change that `.gitignore` does not cover, except paths that were untracked before the
+  agent started and what the verify command left untracked. A file the agent creates and the repo does not ignore is in the pull request.
+- A role cannot ask you a question. It writes `BLOCKED.md` (worktree root for a coder, `scratch` for a debugger)
+  and stops; you are paged after ten idle minutes with its first line.
+- The verify command must finish within 300 seconds. On a timeout muster stops the runtime; a process the command
+  left behind may keep running inside the wall.
+- Muster commits what was staged before the check. A coder still working while the check runs can make the
+  commit differ from what was checked. Review the pull request.
+- The push uses HTTPS with the bot's `gh` login. A clone whose `origin` is an SSH URL pushes with your own SSH
+  key instead, as a builder's push does. Git LFS is not supported in a role run.
+- Removing a finished run's worktree (cleanup) runs git in it with no extra guard: it relies on the wall having
+  kept the worktree's `.git` file intact.
+- Issue runs (the label) have no roles yet.
+
+#### Pipeline runs
+
+`--design <file>` takes an approved design (`docs/decisions/<file>.md`) and starts with two steps before the
+task loop. `plan`: a walled planner writes `docs/plans/<file>` in the worktree. `plan-review`: two walled reviewers
+read it side by side. Findings that block send the plan back to a new planner, for up to three fix rounds. When the
+plan holds, muster commits the design and the plan, opens the draft pull request, and the tasks run as with
+`--plan`. You approve the design, not the plan. A stuck plan asks once with Retry, Skip and Stop; at the plan review, Skip
+accepts the plan as written (the pull request then stays a draft); with no plan yet, Skip ends the run as Stop does.
+
+`--plan <file>` takes a plan in forge's format: each `## Task N` has a Model and a Verify command, and a task with
+no Verify is refused before any card exists. Muster, not an agent, runs the loop (`muster/pipeline.py`). Per task:
+a walled coder, muster's check and commit (the first push opens a draft pull request whose body is a checklist), a
+walled reviewer and up to three fix rounds. Then reviewers read the whole branch, one lens each (from
+`docs/review-lenses.md` when the repo has one), with one fix round for p1 findings. Findings are posted as pull
+request comments. At the end muster marks the pull request ready and the card completes like any build; a coder
+session stays open so a send-back still works.
+
+A stuck step (three rounds used, a `BLOCKED.md`, a failure a retry will not fix) opens one request to you with
+**Retry**, **Skip** and **Stop the pipeline**. Typed text is a retry with that text as a note in the next brief.
+Skip leaves the pull request a draft and blocks the card with what was skipped. Answer it where you answer any
+question (chat, or `muster decisions`).
+
+A pipeline run keeps these in `<data dir>/runs/<card>/`: `pipeline.json` (the task list, the current step, the
+sessions and the open request), `plan.md` (the plan as given or, for `--design`, as accepted), `design.md` (the design, `--design` runs only), `settings-<n>.json` (the Claude Code settings of
+session `n`) and `scratch/findings*.json` (what each reviewer wrote).
 
 ### Analysis workspaces
 
@@ -130,8 +210,10 @@ unless `workflow_prompt_file` replaces it:
 
 ### Questions and permission prompts
 
-The builder asks with Claude Code's AskUserQuestion tool, because a plain-text question pings no one.
-Each pane runs Claude Code hooks that call `hermes muster hook`. When a dialog waits for you, Muster opens
+A Claude Code builder asks with its AskUserQuestion tool, because a plain-text question pings no one. A Codex, pi or omp
+builder has no dialog muster can answer, so it asks by running `hook notification` with the question as a here-document.
+Each pane's hooks call `hermes muster hook`: Claude Code's settings file, Codex's `-c hooks.…` flags, or the extension
+that pi and omp load. When a dialog waits for you, Muster opens
 a wait card and records a decision request under `<data dir>/decisions/`, and the gateway shows it to you.
 Answer in chat or in the pane; the first answer wins.
 
@@ -238,7 +320,7 @@ agent a turn. Review starts are subscribed `wake` (a turn, no ping), since the s
 review started: the review cards, and the ledger once it completes with an open pull request. A ledger that
 blocks is switched back to `notify+wake` first, so a block always pings. Your Hermes agent never types into a pane on its own, answers the builder, moves a card or
 merges; it tells you what happened and recommends. The exceptions are a message you ask it to send to a
-running agent, which it delivers through the run's host (herdr `agent prompt`, Orca `terminal send --wait-submit`), and completing an Activate card when you say the
+running agent, which it delivers through the run's host (herdr `agent prompt`, Orca `terminal send --wait-submit`, herdr-core `hc send --wait`), and completing an Activate card when you say the
 activation is done or ask it to carry it out. Its instructions are the skills `muster:escalation`,
 `muster:review-standard` and `muster:dispatch`.
 
@@ -306,16 +388,18 @@ Every instruction Muster gives an agent or a model is a file in [`prompts/`](../
   `muster:escalation`, `muster:review-standard` and `muster:dispatch`. `design-review-cue.md` and
   `cleanup-warning-cue.md` route a card's wake to the right skill.
 - **Model:** `duplicate-classifier.md`.
+- **Roles:** `role-coder.md`, `role-debugger.md`, `role-planner.md` or `role-reviewer.md` follows your brief in place of `ad-hoc-run.md`.
 
 `workflow_prompt_file` is the only override; change the others by editing their files.
 [`prompts/README.md`](../prompts/README.md) lists each file's consumer, placeholders and untrusted text.
 
 ## Security and disclosure
 
-- **Shells out to** `gh`, `git`, `herdr` or `orca`, `lsof` and `hermes`. **Reads** GitHub issues and timelines, the board's
+- **Shells out to** `gh`, `git`, `herdr`, `orca`, `hc` or `herdr-app`, `lsof` and `hermes`. **Reads** GitHub issues and timelines, the board's
   sqlite database (read-only), `$HERMES_HOME/.env` for the DM chat id, and the production notes.
-- **Writes** kanban cards, worktrees under `worktrees`, state and per-pane Claude Code hook settings under
-  `$HERMES_HOME/plugin-data/muster/`. Your global Claude Code config is not changed.
+- **Writes** kanban cards, worktrees under `worktrees`, state and per-pane hook settings under
+  `$HERMES_HOME/plugin-data/muster/` (Claude Code's settings file; Codex's hooks are command-line flags and pi and omp load
+  `muster/pi_events.ts`). Your global agent config is not changed.
 - **The builder is not sandboxed.** It is interactive, runs as you, and starts with
   `--permission-mode auto`, so it runs most tools without asking. Its brief forbids pushing to the base
   branch, merging, approving, deploying, force-pushing, editing `.github/`, CI, deployment config, secrets,
@@ -328,3 +412,35 @@ Every instruction Muster gives an agent or a model is a file in [`prompts/`](../
   `notify_topics` it creates, closes, reopens (only for new work) and, for archived runs, deletes
   Telegram forum topics in the notify group, and reads Telegram's topic notices there. On Slack it posts
   and updates one thread parent per run and deletes nothing.
+
+## Decisions (standalone)
+
+The `muster` command (no Hermes) shows and answers requests from the command line. Under `hermes muster` these
+commands refuse: answer in your chat channel. A builder pane cannot run `answer` or `ledger`.
+
+- `muster decisions list [--json]` lists the open requests, the work that awaits a review, and the blocked cards.
+- `muster decisions show <id>` prints one request as JSON. An id is 16 lowercase hex characters.
+- `muster decisions answer <id> ...` answers one request:
+  - a question: `--choice <label>` once per question (a multi-select takes a JSON array), or `--text <words>` for a
+    single question. Write `--text=<words>` when the words start with `-`.
+  - a permission prompt: `--allow`, or `--deny [--message <reason>]`.
+- `muster ledger <args>` runs any `hermes kanban` verb on the ledger (the coordinator mostly needs `show`, `comment` and `complete`), as `hermes kanban --board <board>` would.
+
+`list --json` prints one object:
+
+```json
+{
+  "requests": [{"id": "...", "kind": "question|permission|build|feedback|design", "ledger": "<card>", "run": "...",
+                "questions": [], "choices": [], "actions": null, "recommended": null, "card": "...", "tool": null}],
+  "reviews": [{"kind": "design|build", "ledger": "<card>", "proposal": "v<n>:<sha>", "head": "<sha>", "card": "<card>"}],
+  "blocked": [{"card": "...", "title": "...", "block_kind": "...", "reason": "..."}]
+}
+```
+
+A `reviews` entry is work no request covers yet. The calling agent reviews it and runs `muster recommend-design` (a
+design) or `muster recommend` (a build); that opens the request a person answers. A design request decides its
+version's Approval question, so answer the design request, not the question.
+
+`answer` exits 0 when it recorded the answer and any action it triggered succeeded. It exits 1 when the request was
+already answered or ended, or when carrying it out failed, and 2 on a bad argument.
+

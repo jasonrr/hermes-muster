@@ -15,6 +15,12 @@ def fresh_settings():
     config.settings.update(config.DEFAULTS)
 
 
+@pytest.fixture(autouse=True)
+def hermes_is_installed(monkeypatch):
+    """require() looks for the hermes executable on PATH and in ~/.local/bin: not the machine's business here."""
+    monkeypatch.setattr(config.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+
 class StubCtx:
     def get_config(self, key, default):
         return default
@@ -109,9 +115,27 @@ def test_setting_keys_avoid_hermes_reserved_roots():
     assert not {"model", "plugins", "security", "settings"} & set(config.DEFAULTS)
 
 
+def test_require_rejects_a_missing_or_empty_workflow_prompt_file(tmp_path):
+    config.settings.update(approver_login="me", repos=["o/a"], approver_id=7)
+    for name, text in (("missing.md", None), ("empty.md", " \n")):
+        path = tmp_path / name
+        if text is not None:
+            path.write_text(text)
+        config.settings["workflow_prompt_file"] = str(path)
+        with pytest.raises(config.ConfigError, match="workflow prompt file missing or empty"):
+            config.require()
+
+
 def test_require_rejects_an_unknown_agent_kind():
-    config.settings.update(approver_login="me", repos=["o/a"], approver_id=7, agent_kind="codex")
-    with pytest.raises(config.ConfigError, match="agent_kind"):
+    config.settings.update(approver_login="me", repos=["o/a"], approver_id=7, agent_kind="gemini")
+    with pytest.raises(config.ConfigError, match="agent_kind 'gemini'"):
+        config.require()
+
+
+@pytest.mark.parametrize("kind", config.KINDS)
+def test_require_accepts_every_agent_kind(kind):
+    config.settings.update(approver_login="me", repos=["o/a"], approver_id=7, agent_kind=kind, host="tmux")
+    with pytest.raises(config.ConfigError, match="host 'tmux'"):  # the next check fails: the kind passed
         config.require()
 
 
@@ -246,3 +270,53 @@ def test_require_passes_telegram_topics_with_several_approvers(users):
 
 def test_topics_are_off_by_default():
     assert config.DEFAULTS["notify_topics"] is False
+
+
+@pytest.mark.parametrize("key, value, match", [
+    ("srt_bin", "", "srt_bin"),
+    ("sandbox_reads", "~/x", "sandbox_reads"),
+    ("sandbox_reads", [7], "sandbox_reads"),
+    ("sandbox_reads", ["uv-cache"], "sandbox_reads"),
+    ("role_prepare", ["no-equals-sign"], "role_prepare"),
+    ("role_prepare", ["not a slug=cmd"], "role_prepare"),
+    ("role_prepare", ["o/a="], "role_prepare"),
+    ("role_prepare_domains", ["https://pypi.org"], "role_prepare_domains"),
+    ("reviewer_model", ["o/r"], "reviewer_model"),
+    ("reviewer_model", ["not a slug=opus"], "reviewer_model"),
+    ("reviewer_model", ["o/r="], "reviewer_model"),
+    ("reviewer_model", ["o/r=two words"], "reviewer_model"),
+    ("reviewer_model", [7], "reviewer_model"),
+    ("model_tiers", ["sonnet"], "model_tiers"),
+    ("model_tiers", ["gpt=gpt-6"], "model_tiers"),
+    ("model_tiers", ["sonnet="], "model_tiers"),
+    ("model_tiers", ["sonnet=two words"], "model_tiers"),
+    ("model_tiers", [7], "model_tiers"),
+    ("model_tiers", ["sonnet=a", "sonnet=b"], "model_tiers"),
+])
+def test_require_rejects_bad_role_settings(key, value, match):
+    config.settings.update(approver_login="me", repos=["o/a"], approver_id=7)
+    config.settings[key] = value
+    with pytest.raises(config.ConfigError, match=match):
+        config.require()
+
+
+def test_model_tiers_take_one_model_per_tier_name():
+    config.settings.update(approver_login="me", repos=["o/a"], approver_id=7,
+                           model_tiers=["sonnet=gpt-6.2-sol", "opus=gpt-6.2", "haiku=provider/small-1"])
+    config.require()
+
+
+def test_role_settings_are_in_the_plugin_schema():
+    text = (Path(__file__).resolve().parent.parent / "plugin.yaml").read_text()
+    for key in ("srt_bin", "sandbox_reads", "role_prepare", "role_prepare_domains", "reviewer_model",
+                "model_tiers"):
+        assert f"\n  {key}: " in text
+
+
+def test_agent_model_belongs_to_the_configured_kind(monkeypatch):
+    monkeypatch.setitem(config.settings, "agent_kind", "claude")
+    monkeypatch.setitem(config.settings, "agent_model", "sonnet")
+    assert config.model_for("claude") == "sonnet"
+    assert config.model_for("codex") == ""
+    assert config.model_for("codex", "gpt-x") == "gpt-x"
+    assert config.model_for("claude", "opus") == "opus"

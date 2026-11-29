@@ -227,10 +227,11 @@ def test_done_on_a_ledger_in_triage_fails_loudly(board, monkeypatch, capsys):
     assert "done card t_abc123" in events.log_path().read_text()
 
 
-def test_done_refuses_a_url_that_is_not_a_pull_request_of_this_repository(board, monkeypatch):
+def test_done_refuses_a_url_that_is_not_a_pull_request_of_this_repository(board, monkeypatch, capsys):
     assert done("https://github.com/someone/else/pull/1") == 2
     assert done("not a url") == 2
     assert done(None) == 2
+    assert capsys.readouterr().err.count("hook done https://github.com/acme/app/pull/<n>") == 3
     assert verbs(board) == []
 
 
@@ -309,10 +310,14 @@ def test_every_muster_log_line_starts_with_its_time(board, monkeypatch):
     assert __import__("re").match(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d notification card", events.log_path().read_text())
 
 
-def test_hook_events_point_hermes_at_the_configured_home(board, monkeypatch):
+def test_hook_events_point_hermes_at_the_configured_home(board, monkeypatch, tmp_path):
     monkeypatch.delenv("HERMES_KANBAN_HOME")
     hook(monkeypatch, "prompt")
-    assert os.environ["HERMES_HOME"] and "HERMES_KANBAN_HOME" not in os.environ
+    assert os.environ["HERMES_HOME"] == str(tmp_path / "hermes") and "HERMES_KANBAN_HOME" not in os.environ
+    monkeypatch.delenv("HERMES_HOME")  # a cron hook with no home set: hermes's default one
+    monkeypatch.setenv("HOME", str(tmp_path / "me"))
+    hook(monkeypatch, "prompt")
+    assert os.environ["HERMES_HOME"] == str(tmp_path / "me" / ".hermes")
 
 
 def test_an_unreadable_links_file_is_logged_and_never_fails_the_agent(board, monkeypatch):
@@ -346,6 +351,43 @@ def test_a_wait_card_whose_block_failed_is_archived_when_the_agent_resumes(board
     assert hook(monkeypatch, "prompt") == 0
     assert board["cards"]["t_wait1"] == "archived"
     assert not (board["git_dir"] / core.WAIT_KIND).exists()
+
+
+def test_a_block_the_board_ignored_is_read_back_and_logged_not_taken_for_done(board, monkeypatch):
+    real = core.run
+    monkeypatch.setattr(core, "run", lambda argv: "" if argv[4:5] == ["block"] else real(argv))  # accepted, not applied
+    assert hook(monkeypatch, "notification") == 0
+    assert board["cards"]["t_wait1"] == "ready"
+    assert "card t_wait1 read back ready, wanted blocked" in events.log_path().read_text()
+
+
+def test_an_archive_the_board_ignored_is_read_back_and_keeps_the_wait_open_for_a_retry(board, monkeypatch):
+    hook(monkeypatch, "notification")
+    real = core.run
+    monkeypatch.setattr(core, "run", lambda argv: "" if argv[4:5] == ["archive"] else real(argv))
+    assert hook(monkeypatch, "prompt") == 0
+    assert "card t_wait1 read back blocked, wanted archived" in events.log_path().read_text()
+    assert (board["git_dir"] / core.WAIT_KIND).read_text() == "t_wait1"  # still recorded: the flush closes it
+    monkeypatch.setattr(core, "run", real)
+    runs.flush()
+    assert board["cards"]["t_wait1"] == "archived" and not (board["git_dir"] / core.WAIT_KIND).exists()
+
+
+def test_a_session_end_block_the_board_ignored_is_read_back_and_logged(board, monkeypatch):
+    real = core.run
+    monkeypatch.setattr(core, "run", lambda argv: "" if argv[4:5] == ["block"] else real(argv))
+    assert hook(monkeypatch, "session-end") == 0
+    assert board["cards"]["t_abc123"] == "ready"
+    assert "card t_abc123 read back ready, wanted blocked" in events.log_path().read_text()
+
+
+def test_a_complete_the_board_ignored_fails_done_and_marks_no_review(board, monkeypatch, capsys):
+    progress.launched("t_abc123", "/launch", "sha")
+    real = core.run
+    monkeypatch.setattr(core, "run", lambda argv: "" if argv[4:5] == ["complete"] else real(argv))
+    assert done(PR) == 1
+    assert "card t_abc123 read back ready, wanted done" in capsys.readouterr().err
+    assert board["cards"]["t_abc123"] == "ready" and not (activity() / "review").exists()
 
 
 def test_two_racing_notifications_open_one_wait_card(board, monkeypatch):
@@ -574,6 +616,16 @@ def test_a_queued_event_of_an_archived_ledger_is_dropped(board, monkeypatch):
     assert runs.pending("t_abc123") == [] and board["blocks"] == {}
 
 
+def test_a_queued_prompt_of_an_archived_ledger_still_closes_the_wait_card_it_opened(board, monkeypatch):
+    hook(monkeypatch, "notification")
+    board["fail"]["archive"] = 2
+    hook(monkeypatch, "prompt")
+    assert board["cards"]["t_wait1"] == "blocked"
+    board["cards"]["t_abc123"] = "archived"
+    runs.flush()
+    assert board["cards"]["t_wait1"] == "archived" and not (board["git_dir"] / core.WAIT_KIND).exists()
+
+
 def test_a_queued_wait_is_delivered_before_the_prompt_that_closes_it(board, monkeypatch):
     board["fail"]["block"] = 2
     hook(monkeypatch, "notification")
@@ -702,6 +754,33 @@ def test_a_failed_wake_keeps_the_proposal_armed_and_a_later_question_lands(board
     assert board["cards"]["t_design1"] == "done" and not runs.pending("t_abc123")
 
 
+def test_a_wake_the_board_ignored_stays_queued_and_is_logged(board, monkeypatch, tmp_path):
+    real = core.run
+    monkeypatch.setattr(core, "run", lambda argv: "" if argv[4:5] == ["complete"] else real(argv))
+    assert propose(tmp_path, "the plan") == 0
+    assert "card t_design1 read back ready, wanted done" in core.log_path("runs").read_text()
+    assert [p.name.split("-", 1)[1] for p in runs.pending("t_abc123")] == ["design.json"]
+
+
+def test_a_proposal_comment_the_board_ignored_is_reported_and_not_armed(board, monkeypatch, tmp_path, capsys):
+    real = core.run
+    monkeypatch.setattr(core, "run", lambda argv: "" if argv[4:5] == ["comment"] else real(argv))
+    assert propose(tmp_path, "the plan") == 1
+    assert "did not read back on ledger t_abc123" in capsys.readouterr().err
+    assert not (events.proposals("t_abc123") / "armed").exists()
+
+
+def test_a_new_proposal_version_leaves_its_observation_and_a_repeat_keeps_its_time(board, tmp_path):
+    progress.launched("t_abc123", "/launch", "sha")
+    propose(tmp_path, "plan one")
+    assert (activity() / "proposal").read_text() == "v1"
+    os.utime(activity() / "proposal", (1000, 1000))
+    propose(tmp_path, "plan one")
+    assert (activity() / "proposal").stat().st_mtime == 1000
+    propose(tmp_path, "plan two")
+    assert (activity() / "proposal").read_text() == "v2"
+
+
 def test_a_redelivered_proposal_posts_no_second_comment(board, tmp_path):
     propose(tmp_path, "the plan")
     entry = {"version": 1, "sha": sha("the plan")}
@@ -718,6 +797,7 @@ def test_propose_refuses_a_missing_empty_or_oversized_file_before_saving_anythin
     assert events.hook(ns("propose", str(path))) == 1
     assert capsys.readouterr().err.startswith("propose card t_abc123: ")
     assert verbs(board) == [] and not events.proposals("t_abc123").exists()
+    assert "propose card t_abc123: " in events.log_path().read_text()  # the agent's stderr is not the only record
 
 
 def test_propose_redacts_a_github_token(board, tmp_path):
@@ -802,6 +882,22 @@ def test_an_approval_request_while_another_wait_is_open_is_denied_and_its_propos
     assert not events.proposals("t_abc123").joinpath("armed").exists()  # consumed: a card carries it
 
 
+def test_an_approval_request_behind_a_fresh_empty_claim_is_denied_naming_it(board, monkeypatch, tmp_path, capsys):
+    propose(tmp_path, "the plan")
+    (board["git_dir"] / core.WAIT_KIND).write_text("")  # another hook is mid-create
+    capsys.readouterr()
+    ask(monkeypatch)
+    assert denied(capsys).startswith("Wait card (being opened) for an earlier question is still open")
+    assert "approval request denied" in events.log_path().read_text()
+
+
+def test_an_approval_gate_that_breaks_fails_closed_and_says_why(board, monkeypatch, capsys):
+    monkeypatch.setattr(events, "gate", lambda *a: 1 / 0)
+    assert ask(monkeypatch) == 0
+    assert denied(capsys) == "muster could not check this approval request: division by zero"
+    assert verbs(board) == []
+
+
 def test_a_pinned_request_that_finds_a_wait_open_at_delivery_keeps_its_proposal_armed(board, tmp_path):
     """Past the gate, a wait opened in between: open_wait does not open a second card, and the pin is not lost."""
     propose(tmp_path, "the plan")
@@ -868,6 +964,7 @@ def test_an_approval_request_whose_outbox_save_fails_is_denied_and_keeps_its_pro
     monkeypatch.setattr(runs, "enqueue", real)
     ask(monkeypatch)  # the retry
     assert denied(capsys) is None and board["bodies"]["t_wait1"].endswith("the plan")
+    assert "approval request denied: muster could not save this approval request" in events.log_path().read_text()
 
 
 def test_a_plain_question_whose_outbox_save_fails_is_still_never_denied(board, monkeypatch, capsys):
@@ -1114,6 +1211,14 @@ def test_a_wait_card_and_a_review_card_subscribe_in_the_ledgers_conversation(boa
     assert seen == [("t_wait1", "t_abc123"), ("t_wait2", "t_abc123")]
 
 
+def test_a_settle_that_breaks_is_logged_and_still_closes_the_wait(board, monkeypatch):
+    hook(monkeypatch, "notification")
+    monkeypatch.setattr(bridge, "settle", lambda card, payload: 1 / 0)
+    assert hook(monkeypatch, "prompt") == 0
+    assert "settle card t_abc123: division by zero" in events.log_path().read_text()
+    assert board["cards"]["t_wait1"] == "archived"
+
+
 def test_a_question_answered_in_the_pane_is_settled_by_the_prompt_hook(board, monkeypatch):
     # #42: no SIGTERM reaches the bridge's hook, so the PostToolUse is what ends the request
     q = {"question": "Which db?", "header": "DB", "multiSelect": False, "options": [{"label": "pg", "description": ""}]}
@@ -1122,3 +1227,10 @@ def test_a_question_answered_in_the_pane_is_settled_by_the_prompt_hook(board, mo
          tool_input={"questions": [q], "answers": {"Which db?": "pg"}})
     assert decisions.load(rid)["outcome"] == "Answered in the pane"
     assert verbs(board) == []  # no wait card open: the hook's early return still settled it
+
+
+def test_standalone_tells_the_builder_to_run_muster_to_propose(board, standalone_home, monkeypatch, capsys):
+    monkeypatch.setattr(config, "standalone", True)
+    assert ask(monkeypatch) == 0
+    why = denied(capsys)
+    assert "`/bin/muster hook propose <file>`" in why and "hermes" not in why

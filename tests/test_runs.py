@@ -373,6 +373,11 @@ def test_an_idle_pane_without_a_pr_pages_once_after_ten_minutes(board, run1, mon
     assert board["cards"] == {CARD: "ready", "t_wait1": "blocked"} and board["blocks"] == {"t_wait1": 1}
     assert block_text(board, "t_wait1") == ("The agent has been idle for 10 minutes and is not finished: "
                                             "there is no open pull request yet.")
+    (run1 / "muster-wait").unlink()  # the human closed the page; the agent is still idle: it is not paged again
+    board["cards"]["t_wait1"] = "archived"
+    runs.flush()
+    runs.flush()
+    assert board["cards"] == {CARD: "ready", "t_wait1": "archived"} and board["blocks"] == {"t_wait1": 1}
 
 
 def test_an_agent_that_moves_restarts_the_idle_clock(board, run1):
@@ -523,6 +528,49 @@ def test_launch_opens_a_trusted_worktree_and_starts_claude_in_auto_mode(board, c
     assert "bypassPermissions" not in start and "--dangerously-skip-permissions" not in start
 
 
+def test_launch_saves_the_settings_kind_and_agent_overrides_it_for_one_run(board, clone, monkeypatch):
+    monkeypatch.setitem(config.settings, "agent_kind", "codex")
+    board["world"].kind = "codex"
+    assert launch(clone)["launch"]["kind"] == "codex"
+    board["world"].kind = "pi"
+    run = adhoc.launch_run(clone["path"], "fix/y", "Fix another", clone["brief"], agent="pi")
+    assert run["launch"]["kind"] == "pi" and config.settings["agent_kind"] == "codex"
+    starts = [c for c in board["calls"] if c[:3] == ["herdr", "agent", "start"]]
+    assert [c[c.index("--kind") + 1] for c in starts] == ["codex", "pi"]
+
+
+def test_agent_model_is_the_configured_kinds_and_another_kind_gets_only_model(board, clone, monkeypatch):
+    monkeypatch.setitem(config.settings, "agent_model", "sonnet")  # agent_kind stays "claude"
+    board["world"].kind = "codex"
+    run = adhoc.launch_run(clone["path"], "fix/x", "Fix", clone["brief"], agent="codex")
+    other = adhoc.launch_run(clone["path"], "fix/y", "Fix another", clone["brief"], model="gpt-x", agent="codex")
+    assert run["launch"]["model"] == "" and other["launch"]["model"] == "gpt-x"
+    first, second = [c[c.index("--") + 1:] for c in board["calls"] if c[:3] == ["herdr", "agent", "start"]]
+    assert "-m" not in first
+    assert second[second.index("-m") + 1] == "gpt-x"
+
+
+def test_a_role_on_pi_or_omp_is_refused_before_any_card(board, clone):
+    for agent in ("pi", "omp"):
+        with pytest.raises(core.LaunchError, match="claude and codex only"):
+            adhoc.launch_run(clone["path"], "fix/x", "Fix", clone["brief"], role="coder", verify="true", agent=agent)
+    assert calls(board, "create") == []
+
+
+@pytest.mark.parametrize("given", [{"plan": "no-such-plan.md"}, {"design": "no-such-design.md"}])
+def test_a_plan_or_design_on_pi_is_refused_before_its_file_is_read(board, clone, given):
+    with pytest.raises(core.LaunchError, match="claude and codex only"):
+        adhoc.launch_run(clone["path"], "fix/x", "Fix", None, agent="pi", **given)
+    assert calls(board, "create") == []
+
+
+def test_a_role_on_claude_is_not_refused_when_the_setting_names_another_kind(board, clone, monkeypatch):
+    monkeypatch.setitem(config.settings, "agent_kind", "codex")
+    monkeypatch.setitem(config.settings, "srt_bin", "no-such-srt")
+    with pytest.raises(core.LaunchError, match="sandbox runtime"):  # past the kind check, at the next one
+        adhoc.launch_run(clone["path"], "fix/x", "Fix", clone["brief"], role="coder", verify="true", agent="claude")
+
+
 def test_launch_first_prompt_is_native_not_pasted_or_a_read_of_its_file(board, clone):
     card = launch(clone)["card"]
     [start] = [c for c in board["calls"] if c[:3] == ["herdr", "agent", "start"]]
@@ -629,6 +677,20 @@ def test_a_pane_that_no_longer_runs_claude_ends_the_session(board, run1, monkeyp
     monkeypatch.setattr(core, "run", run)
     runs.flush()
     assert board["cards"] == {CARD: "blocked"}
+
+
+@pytest.mark.parametrize("shown, after", [("codex", "ready"), ("claude", "blocked")])
+def test_reconcile_reads_the_kind_from_the_run_record(board, run1, monkeypatch, shown, after):
+    core.save_json(run1 / "run.json", {**RUN, "launch": {"kind": "codex"}})
+    real = core.run
+
+    def run(argv):
+        if argv[:3] == ["herdr", "agent", "get"]:
+            return json.dumps({"result": {"agent": {"agent": shown, "agent_status": "working", "state_change_seq": 1}}})
+        return real(argv)
+    monkeypatch.setattr(core, "run", run)
+    runs.flush()
+    assert board["cards"] == {CARD: after}
 
 
 def test_queued_prompts_collapse_to_one(board, run1, monkeypatch):
@@ -1092,3 +1154,213 @@ def test_a_merged_pr_is_not_called_ready_for_review(board, run1, monkeypatch):
     board["prs"] = [PR | {"state": "MERGED"}]
     fire(monkeypatch, "stop", hook_event_name="Stop")
     assert board["cards"][CARD] == "done" and not (progress.activity(CARD) / "review").exists()
+
+
+# host_block (#96): the host shows a block no hook reported, as a logged-out agent runs no hooks
+
+AUTH = {"app": "claude-code", "state": "blocked", "kind": "auth", "msg": "Login reached its time limit · Please run /login"}
+
+
+@pytest.fixture
+def issue_run(board, monkeypatch, tmp_path):
+    """An issue run on herdr-core whose terminal shows board["hc"] as its status; its links file in a git dir."""
+    git_dir, worktree = tmp_path / "gitdir", tmp_path / "wt220"
+    git_dir.mkdir()
+    worktree.mkdir()
+    link = {"card": "t_220", "repo": "o/r", "issue": 220, "title": "T", "pane": "muster-r-220", "workspace": str(worktree),
+            "worktree": str(worktree), "branch": "muster/220", "base": "main", "host": "herdr-core"}
+    (git_dir / core.CARD_FILE).write_text(json.dumps(link))
+    record = core.intake_dir() / "t_220" / "launch.json"
+    core.save_json(record, {"card": "t_220", "repo": "o/r", "issue": 220, "launch": {
+        "pane": "muster-r-220", "path": str(worktree), "host": "herdr-core", "name": "muster-r-220"}})
+    board["cards"]["t_220"] = "ready"
+    board["hc"] = AUTH
+    monkeypatch.setattr(core, "display", lambda text, prose=False: text)  # Hermes's redaction: not importable here
+    inner = core.run
+
+    def run(argv):
+        if argv[:2] == ["hc", "get"]:
+            board["calls"].append(argv)
+            if board["hc"] is None:  # the pane closed
+                raise core.CommandError('hc get: exit 1\n{"error": {"kind": "not_found"}}')
+            return json.dumps({"address": "t1", "name": "muster-r-220", "state": "live", "status": board["hc"],
+                               "status_ms": 5, "labels": {}, "foreground": {"argv": ["claude"], "cwd": str(worktree)}})
+        if argv[:1] == ["git"] and argv[-1] == "--absolute-git-dir":
+            return f"{git_dir}\n"
+        return inner(argv)
+    monkeypatch.setattr(core, "run", run)
+    return {"git_dir": git_dir, "record": record}
+
+
+def flag_of(issue_run):
+    return json.loads(issue_run["record"].read_text()).get("host_blocked")
+
+
+def test_a_logged_out_issue_run_is_blocked_with_the_hosts_reason_on_the_second_flush_and_unblocked_after(board,
+                                                                                                         issue_run):
+    runs.flush()
+    assert calls(board, "create") == [] and flag_of(issue_run) == "seen"  # one sighting: a late hook may still come
+    runs.flush()
+    assert board["cards"] == {"t_220": "ready", "t_wait1": "blocked"}
+    assert block_text(board, "t_wait1") == "The agent is blocked: auth: Login reached its time limit · Please run /login."
+    assert flag_of(issue_run) is True
+    runs.flush()
+    assert board["blocks"] == {"t_wait1": 1}  # still blocked: reported once
+    board["hc"] = {"app": "claude-code", "state": "working"}
+    runs.flush()
+    assert board["cards"] == {"t_220": "ready", "t_wait1": "archived"}
+    assert flag_of(issue_run) is False and not (issue_run["git_dir"] / core.WAIT_KIND).exists()
+
+
+@pytest.mark.parametrize("kind, after", [("codex", "blocked"), ("claude", "ready")])
+def test_an_issue_run_on_codex_whose_agent_left_is_ended_by_the_host_check(board, issue_run, kind, after):
+    record = json.loads(issue_run["record"].read_text())
+    core.save_json(issue_run["record"], {**record, "launch": {**record["launch"], "kind": kind}})
+    board["hc"] = None
+    runs.flush()
+    assert board["cards"] == {"t_220": after}  # claude: its own SessionEnd hook reports an end, as before
+    if kind == "codex":
+        assert block_text(board, "t_220") == "The agent's session ended before it opened a pull request."
+
+
+def test_an_open_wait_holds_off_the_codex_gone_agent_check(board, issue_run):
+    record = json.loads(issue_run["record"].read_text())
+    core.save_json(issue_run["record"], {**record, "launch": {**record["launch"], "kind": "codex"}})
+    (issue_run["git_dir"] / core.WAIT_KIND).write_text("t_wait9")  # the hook's own wait: the hook closes it
+    board["hc"] = None
+    runs.flush()
+    assert board["cards"] == {"t_220": "ready"}
+
+
+@pytest.mark.parametrize("after", [None, {"app": "claude-code", "state": "error"}])
+def test_a_gone_pane_or_an_unknown_status_is_no_news_the_block_card_stays(board, issue_run, after):
+    runs.flush()
+    runs.flush()
+    board["hc"] = after
+    runs.flush()
+    runs.flush()
+    assert board["cards"]["t_wait1"] == "blocked" and calls(board, "archive") == [] and flag_of(issue_run) is True
+
+
+def test_a_hook_one_flush_late_opens_its_own_card_and_the_sighting_is_dropped(board, issue_run):
+    runs.flush()
+    (issue_run["git_dir"] / core.WAIT_KIND).write_text("t_wait9")  # the hook's own wait, with its question
+    board["cards"]["t_wait9"] = "blocked"
+    runs.flush()
+    runs.flush()
+    assert calls(board, "create") == [] and flag_of(issue_run) is False
+
+
+def test_a_block_the_human_closed_while_the_host_still_shows_it_is_not_paged_again(board, issue_run):
+    runs.flush()
+    runs.flush()
+    (issue_run["git_dir"] / core.WAIT_KIND).unlink()  # the human typed: the prompt hook archived it
+    board["cards"]["t_wait1"] = "archived"
+    runs.flush()
+    runs.flush()
+    assert len(calls(board, "create")) == 1 and flag_of(issue_run) is True
+    board["hc"] = {"app": "claude-code", "state": "working"}
+    runs.flush()
+    assert flag_of(issue_run) is False and runs.pending("t_220") == [] and len(calls(board, "create")) == 1
+
+
+def test_the_hosts_reason_is_one_capped_displayed_line_without_a_doubled_stop(board, issue_run, monkeypatch):
+    monkeypatch.setattr(core, "display", lambda text, prose=False: "<" + text + ">")
+    board["hc"] = AUTH | {"msg": "Login expired.\n\nRun /login " + "x" * 400 + "."}
+    runs.flush()
+    runs.flush()
+    text = block_text(board, "t_wait1")
+    assert text.startswith("The agent is blocked: <auth: Login expired. Run /login x") and "\n" not in text
+    assert text.endswith(">.") and len(text) < 340
+
+
+def test_a_recover_keeps_the_host_check_flag(board, issue_run, monkeypatch):
+    record = json.loads(issue_run["record"].read_text())  # loaded before the host check flags it
+    record["title"] = "T"
+    record["launch"].update(branch="muster/220", workspace="w", base="main")
+    runs.flush()
+    runs.flush()
+    monkeypatch.setattr(launcher, "pull_requests", lambda repo, branch: [])
+    monkeypatch.setattr(launcher, "ensure", lambda rec, save, *rest, **kw: save(rec) or "working")
+    monkeypatch.setattr(core, "kanban", lambda *args: "")
+    intake.relaunch(record, issue_run["record"].parent, {})
+    assert flag_of(issue_run) is True
+
+
+def test_a_block_a_hook_reported_is_not_reported_twice_nor_closed_by_the_host_check(board, issue_run):
+    (issue_run["git_dir"] / core.WAIT_KIND).write_text("t_wait9")
+    board["cards"]["t_wait9"] = "blocked"
+    runs.flush()
+    board["hc"] = {"app": "claude-code", "state": "idle"}
+    runs.flush()
+    assert calls(board, "create") == [] and calls(board, "archive") == [] and board["cards"]["t_wait9"] == "blocked"
+
+
+@pytest.mark.parametrize("why", ["retired", "ledger-done", "worktree-gone"])
+def test_the_host_check_skips_an_issue_run_that_is_not_live(board, issue_run, why):
+    if why == "retired":
+        core.save_json(issue_run["record"], json.loads(issue_run["record"].read_text()) | {"retired": {"reason": "x"}})
+    elif why == "ledger-done":
+        board["cards"]["t_220"] = "done"
+    else:
+        (issue_run["git_dir"].parent / "wt220").rmdir()
+    runs.flush()
+    assert calls(board, "create") == [] and not [c for c in board["calls"] if c[:1] == ["hc"]]
+
+
+def test_an_adhoc_runs_host_block_closes_its_own_wait_when_the_agent_leaves_blocked(board, run1):
+    board["agent"] = "blocked"
+    runs.flush()
+    runs.flush()
+    assert board["blocks"] == {"t_wait1": 1} and runs.load(CARD)["host_blocked"] is True
+    runs.flush()
+    assert board["blocks"] == {"t_wait1": 1}
+    board["agent"] = "working"
+    runs.flush()
+    assert board["cards"]["t_wait1"] == "archived" and runs.load(CARD)["host_blocked"] is False
+
+
+def test_standalone_a_logged_out_run_shows_under_blocked_in_decisions_list(standalone_home, tmp_path, monkeypatch,
+                                                                           capsys):
+    import muster.cli as cli
+    import muster.ledger as ledger
+
+    assert cli.standalone(["decisions", "list", "--json"]) == 0  # loads the files backend's config
+    assert "blocked" in json.loads(capsys.readouterr().out)
+    card = json.loads(core.kanban("create", "--json", "--", "T"))["id"]
+    git_dir, worktree = tmp_path / "gitdir", tmp_path / "wt220"
+    git_dir.mkdir()
+    worktree.mkdir()
+    (git_dir / core.CARD_FILE).write_text(json.dumps({"card": card, "repo": "o/r", "issue": 220, "title": "T",
+                                                      "pane": "p", "workspace": "w", "worktree": str(worktree)}))
+    core.save_json(core.intake_dir() / card / "launch.json", {"card": card, "repo": "o/r", "issue": 220, "launch": {
+        "pane": "p", "path": str(worktree), "host": "herdr-core", "name": "p"}})
+
+    def run(argv):
+        if argv[:2] == ["hc", "get"]:
+            return json.dumps({"address": "t1", "name": "p", "state": "live", "status": AUTH, "status_ms": 5,
+                               "labels": {}, "foreground": {"argv": ["claude"], "cwd": str(worktree)}})
+        assert argv[:1] == ["git"] and argv[-1] == "--absolute-git-dir", argv
+        return f"{git_dir}\n"
+    monkeypatch.setattr(core, "run", run)
+    runs.flush()
+    runs.flush()
+    assert cli.standalone(["decisions", "list", "--json"]) == 0
+    [blocked] = json.loads(capsys.readouterr().out)["blocked"]
+    assert blocked["reason"] == "The agent is blocked: auth: Login reached its time limit · Please run /login."
+    assert ledger.load(config.settings["board"], card)["status"] == "ready"
+
+
+ASKED = f"/bin/muster hook --card {CARD} notification <<'MUSTER_QUESTION'\nWhich file name?\nMUSTER_QUESTION"
+
+
+@pytest.mark.parametrize("kind, kept", [("codex", True), ("claude", False)])
+def test_an_ask_by_shell_keeps_its_wait_open_until_the_answer_is_typed(board, run1, monkeypatch, kind, kept):
+    core.save_json(run1 / "run.json", {**RUN, "launch": {"kind": kind}})
+    fire(monkeypatch, "notification", raw="Which file name?\n")  # plain text, as ask-the-human-plain.md asks
+    assert block_text(board, "t_wait1").startswith("Which file name?")
+    fire(monkeypatch, "prompt", hook_event_name="PostToolUse", tool_name="Bash", tool_input={"command": ASKED})
+    assert board["cards"]["t_wait1"] == ("blocked" if kept else "archived")  # a Claude run's tool results are not dropped
+    if kept:
+        fire(monkeypatch, "prompt", hook_event_name="UserPromptSubmit", prompt="Use hello.txt", session_id="s1")
+        assert board["cards"]["t_wait1"] == "archived"

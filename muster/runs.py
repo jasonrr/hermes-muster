@@ -15,8 +15,9 @@ import fcntl
 import json
 import sqlite3
 import time
+from pathlib import Path
 
-from . import config, core, events, launcher
+from . import config, core, events, hosts, launcher
 
 UNACKED_AFTER = 15 * 60
 ERRORS = (core.CommandError, core.LaunchError, OSError, ValueError, KeyError, TypeError,
@@ -80,6 +81,10 @@ def wait_card(directory):
 
 def last_event(card):
     """Id of the card's newest blocked or completed event, read-only from the board db; 0 if none."""
+    if config.standalone:
+        from . import ledger
+
+        return ledger.last_event(config.settings["board"], card)
     with contextlib.closing(sqlite3.connect(f"file:{core.board_db()}?mode=ro", uri=True)) as db:
         row = db.execute("SELECT max(id) FROM task_events WHERE task_id = ? AND kind IN ('blocked', 'completed')",
                          (card,)).fetchone()
@@ -94,6 +99,8 @@ def acked(card):
     notifier delivers an archived card's pending events, then drops its subscriptions, so an archived
     card with none left was delivered (or its chat was dropped as dead after 12 failed sends).
     """
+    if config.standalone:
+        return True  # no notifier exists: nobody waits for a ping
     want = last_event(card)
     subs = [s for s in json.loads(core.kanban("notify-list", card, "--json"))
             if s.get("delivery_mode") in ("notify+wake", "wake")]
@@ -189,8 +196,70 @@ def closed(card):
             and events.status(card) in ("done", "archived"))
 
 
-def flush(args=None):
+def host_block(card, directory, agent, flagged, flag, **issue):
+    """A block no hook reported (a logged-out agent runs none, #96): the host's word opens a wait card with its reason,
+    and closes it once the host shows the agent past it. `flagged` is the run record's host_blocked, saved by
+    flag(value): "seen" after one flush showed the block, True once this check opened its card.
+
+    - The card opens on the second consecutive sighting: a hook one flush late opens its own, with its questions.
+    - A wait a hook opened is the hook's: not reported twice, never closed here.
+    - Only a positive reading (working, or ready) ends the block: a gone pane or an unknown status is no news, and
+      while the host still shows the block no second card opens, even after the human closed the first.
+    The caller has checked that nothing is queued. directory holds the run's wait marker; issue as for enqueue."""
     from . import adhoc  # lazy: adhoc imports runs at module level
+
+    status = (agent or {}).get("agent_status")
+    wait = (directory / core.WAIT_KIND).exists()
+    if flagged is True:
+        if status in ("working", *hosts.READY):
+            if wait:
+                enqueue(card, "prompt", "the host shows the agent past its block", **issue)  # its delivery closes it
+            flag(False)
+    elif status == "blocked" and not wait and flagged == "seen":
+        flag(True)  # first: a crash before the enqueue leaves no card, and a positive reading clears the key
+        reason = agent.get("reason") and core.display(adhoc.said(agent["reason"])).rstrip(".")
+        enqueue(card, "notification", f"The agent is blocked: {reason}." if reason
+                else "The agent is waiting on a dialog.", **issue)
+    elif status == "blocked" and not wait:
+        flag("seen")
+    elif flagged:
+        flag(False)  # the sighting was not repeated, or a hook's wait reports it
+
+
+def issue_runs():
+    """host_block for every live issue run: its hooks are its only other signal. Before the flush's loop, so what it
+    queues is delivered by the same flush."""
+    # ponytail: one board read a minute per issue run whose worktree is still there (cleanup removes it once merged).
+    for record in sorted(core.intake_dir().glob("*/launch.json")):
+        card = record.parent.name
+        try:
+            with launcher.launch_lock(record.parent):  # a launch or recover saves launch.json under it
+                rec = json.loads(record.read_text())
+                launch = rec.get("launch") or {}
+                if (rec.get("retired") or not launch.get("pane") or not launch.get("path")
+                        or not Path(launch["path"]).is_dir() or pending(card) or events.status(card) != "ready"):
+                    continue
+                if not (found := events.context(launch["path"])):
+                    continue
+                git_dir, link = found
+
+                def flag(on):
+                    core.save_json(record, {**json.loads(record.read_text()), "host_blocked": on})
+                agent = hosts.of(launch).agent(launch["pane"])
+                # Codex registers no SessionEnd hook (muster/codex.py): the host's word is its only end signal.
+                if (agent is None and core.kind_of(launch) == "codex"
+                        and not ((git_dir / core.WAIT_KIND).exists() and not rec.get("host_blocked"))):
+                    enqueue(card, "session-end", "the pane's agent is gone", git_dir=str(git_dir), link=link)
+                    continue
+                host_block(card, git_dir, agent, rec.get("host_blocked"), flag, git_dir=str(git_dir), link=link)
+        except launcher.LaunchFailure:
+            continue  # busy: a launch or recover holds it; the next flush looks
+        except ERRORS as error:
+            log(f"{card} host check: {error}")
+
+
+def flush(args=None):
+    from . import adhoc, pipeline  # lazy: both import runs at module level
 
     core.prepare_env()
     runs_dir().mkdir(parents=True, exist_ok=True)
@@ -199,6 +268,7 @@ def flush(args=None):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return 0
+        issue_runs()
         for directory in sorted(p for p in runs_dir().iterdir() if p.is_dir()):
             card = directory.name
             try:
@@ -209,11 +279,19 @@ def flush(args=None):
                 if load(card).get("closed") and not pending(card):
                     continue
                 drain(card)
-                adhoc.reconcile(load(card))
+                current = load(card)
+                if current.get("pipeline"):
+                    pipeline.advance(current)
+                else:
+                    adhoc.reconcile(current)
                 drain(card)
                 if closed(card):
                     with launcher.launch_lock(directory):  # relaunch saves run.json under it; busy: the next flush
                         core.save_json(directory / "run.json", {**load(card), "closed": True})
             except ERRORS as error:
                 log(f"{card} flush: {error}")
+    if config.standalone:  # no gateway scan runs the requests' housekeeping; after the lock: execute can take a while
+        from . import inbox  # lazy: inbox imports gateway
+
+        inbox.sweep()
     return 0

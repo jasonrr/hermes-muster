@@ -2,19 +2,23 @@
 recovery that resumes, adopts or refuses without ever sending the brief twice on a guess."""
 
 import copy
+import hashlib
 import json
 import shutil
+import signal
 
 import pytest
 
 import muster.adhoc as adhoc
 import muster.config as config
 import muster.core as core
+import muster.hosts.herdr as herdr
 import muster.intake as intake
 import muster.launcher as launcher
 import muster.progress as progress
 from tests.fake_herdr import World
 
+HOOK = ["muster", "hook", "--card", "t_card"]
 DESTRUCTIVE = ("reset", "clean", "stash", "checkout", "branch", "worktree remove", "push")
 
 
@@ -49,7 +53,7 @@ def ensure(w, rec, brief="Do the thing.\n", known=None):
         w.calls.append({"saved": copy.deepcopy(r)})
     save(rec)  # as both callers do: the record exists before ensure runs
     try:
-        return launcher.ensure(rec, save, w.dir, lambda r, g: brief, known)
+        return launcher.ensure(rec, save, w.dir, lambda r, g: brief, known, hook=HOOK)
     except Exception:
         save(rec)  # as both callers do on a failure; a crash (KeyboardInterrupt) saves nothing
         raise
@@ -270,13 +274,47 @@ def test_a_crash_after_sending_with_no_evidence_waits_for_a_person(world):
     with pytest.raises(launcher.LaunchFailure) as caught:
         ensure(world, last(world))
     assert caught.value.kind == "delivery-unknown" and len(world.submitted) == 1
+    seq = last(world)["prompt"]["seq"]
+    agent = world.agents[last(world)["pane"]]
+    agent["completion_seq"] = seq  # a turn that finished before this send is no evidence of it
+    with pytest.raises(launcher.LaunchFailure) as caught:
+        ensure(world, last(world))
+    assert caught.value.kind == "delivery-unknown" and len(world.submitted) == 1
+    agent["completion_seq"] = seq + 1  # one that finished after it is
+    assert ensure(world, last(world)) == "done" and len(world.submitted) == 1
+
+
+@pytest.mark.parametrize("status, outcome", [("blocked", "blocked"), ("working", "working"), ("idle", "done"),
+                                             ("done", "done"), ("unknown", "working")])
+def test_a_crash_after_sending_with_the_hooks_evidence_reports_what_claude_is_doing(world, status, outcome):
+    world.crash_after = lambda a: a[:3] == ["herdr", "agent", "prompt"]
+    with pytest.raises(KeyboardInterrupt):
+        ensure(world, new_rec(world))
+    world.agents[last(world)["pane"]]["agent_status"] = status  # the hook saw the exact bytes (on_submit)
+    assert ensure(world, last(world)) == outcome and len(world.submitted) == 1
+
+
+def test_a_prompt_that_matched_neither_working_nor_blocked_is_not_called_delivered(world, monkeypatch):
+    world.on_submit = None
+    monkeypatch.setattr(herdr, "prompt", lambda pane, text: "idle")  # herdr answered, but not with a delivered state
+    with pytest.raises(launcher.LaunchFailure, match="matched idle") as caught:
+        ensure(world, new_rec(world))
+    assert caught.value.kind == "delivery-unknown" and last(world)["prompt"]["state"] == "unknown"
 
 
 def test_a_concurrent_retry_is_refused_not_queued(world):
-    with launcher.launch_lock(world.dir):
-        with pytest.raises(launcher.LaunchFailure, match="another launch") as caught:
-            with launcher.launch_lock(world.dir):
-                pass
+    def hung(*_):
+        raise TimeoutError("the second launch_lock queued instead of being refused")
+    before = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(10)  # a blocking flock would hang the run, not fail it
+    try:
+        with launcher.launch_lock(world.dir):
+            with pytest.raises(launcher.LaunchFailure, match="another launch") as caught:
+                with launcher.launch_lock(world.dir):
+                    pass
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
     assert caught.value.kind == "busy"
     with launcher.launch_lock(world.dir):  # released: the next one runs
         pass
@@ -334,6 +372,57 @@ def test_a_live_agent_of_this_launch_is_adopted_not_restarted(world):
     assert len(world.submitted) == 1
 
 
+def test_a_live_agent_of_another_kind_is_not_adopted(world):
+    path, _ = world.worktree(world.clone, "fix/x", owner="t_card")
+    workspace = world.worktrees[path]["workspace"]
+    world.live_agent(f"{workspace}:p1", workspace, "run-x", path)  # a claude: world.kind
+    with pytest.raises(launcher.LaunchFailure, match="runs claude named run-x, not codex named run-x"):
+        ensure(world, new_rec(world, kind="codex"))
+    assert herdr_calls(world, "agent", "start") == [] and world.submitted == []
+
+
+@pytest.mark.parametrize("kind", config.KINDS)
+def test_each_kind_starts_its_own_command_line_with_its_env_on_the_tab(world, kind):
+    world.kind = kind
+    rec = new_rec(world, kind=kind)
+    assert ensure(world, rec) == "working"
+    adapter = core.adapter(kind)
+    [start] = herdr_calls(world, "agent", "start")
+    assert start[start.index("--kind") + 1] == kind
+    assert start[start.index("--") + 1:] == adapter.command("opus", HOOK, rec["settings"], cwd=rec["path"])[1:]
+    [tab] = herdr_calls(world, "tab", "create")
+    assert [tab[i + 1] for i, a in enumerate(tab) if a == "--env"] == ["GH_TOKEN=", *adapter.env(HOOK)]
+    assert last(world)["kind"] == kind
+
+
+def test_a_record_names_the_configured_kind_and_one_from_before_kinds_starts_claude(world, monkeypatch):
+    monkeypatch.setitem(config.settings, "agent_kind", "pi")
+    assert new_rec(world)["kind"] == "pi"
+    monkeypatch.setitem(config.settings, "agent_kind", "claude")
+    rec = new_rec(world)
+    del rec["kind"]
+    assert ensure(world, rec) == "working"
+    [start] = herdr_calls(world, "agent", "start")
+    assert start[start.index("--kind") + 1] == "claude"
+
+
+def test_is_ours_matches_the_records_kind_name_and_checkout():
+    rec = {"kind": "codex", "name": "n", "path": "/w/repo"}
+    ok = {"agent": "codex", "name": "n", "foreground_cwd": "/w/repo/sub"}
+    assert launcher.is_ours(ok, rec)
+    assert launcher.is_ours({"agent": "codex", "name": "n", "cwd": "/w/repo"}, rec)
+    assert not launcher.is_ours({**ok, "agent": "claude"}, rec)
+    assert launcher.is_ours({**ok, "agent": "claude"}, {"name": "n", "path": "/w/repo"})  # no kind: claude's
+    assert not launcher.is_ours({**ok, "name": "other"}, rec)
+    assert not launcher.is_ours({**ok, "foreground_cwd": "/w/repo2"}, rec)
+    assert not launcher.is_ours({"agent": "codex", "name": "n"}, rec)
+
+
+def test_an_unknown_kind_fails_at_plan_time(world):
+    with pytest.raises(launcher.LaunchFailure, match="not one of claude, codex, pi, omp"):
+        launcher.plan("t", "o/r", world.clone, "fix/x", "main", "l", "run-x", "opus", "/s", "run", kind="gemini")
+
+
 def test_a_busy_live_agent_that_never_got_the_brief_is_not_prompted(world):
     path, _ = world.worktree(world.clone, "fix/x", owner="t_card")
     workspace = world.worktrees[path]["workspace"]
@@ -341,6 +430,7 @@ def test_a_busy_live_agent_that_never_got_the_brief_is_not_prompted(world):
     with pytest.raises(launcher.LaunchFailure, match="not ready") as caught:
         ensure(world, new_rec(world))
     assert caught.value.kind == "busy" and world.submitted == []
+    assert "did not become ready" in launcher.trouble("agent", caught.value)  # busy is not "did not start"
 
 
 def test_an_agent_name_already_live_elsewhere_is_refused(world):
@@ -348,6 +438,48 @@ def test_an_agent_name_already_live_elsewhere_is_refused(world):
     with pytest.raises(launcher.LaunchFailure, match="already runs in pane w99:p1"):
         ensure(world, new_rec(world))
     assert herdr_calls(world, "tab", "create") == [] and world.submitted == []
+
+
+def test_a_checkout_on_another_branch_at_the_planned_path_is_refused(world):
+    world.worktree(world.clone, "fix/y", path=launcher.worktree_path(world.clone, "fix/x"), owner="t_card")
+    with pytest.raises(launcher.LaunchFailure, match="is on fix/y, not fix/x") as caught:
+        ensure(world, new_rec(world))
+    assert caught.value.kind == "refused" and herdr_calls(world, "tab", "create") == []
+
+
+def test_a_checkout_the_host_put_elsewhere_is_recorded_and_used(world, monkeypatch):
+    elsewhere = str(world.tmp / "elsewhere" / "x")
+    real = herdr.create_worktree
+    monkeypatch.setattr(herdr, "create_worktree", lambda clone, branch, base, path, label:
+                        real(clone, branch, base, elsewhere, label))
+    rec = new_rec(world)
+    assert ensure(world, rec) == "working"
+    assert rec["path"] == rec["planned"] == elsewhere and last(world)["path"] == elsewhere
+    assert herdr_calls(world, "tab", "create")[0][herdr_calls(world, "tab", "create")[0].index("--cwd") + 1] == elsewhere
+
+
+def test_a_recorded_pane_in_another_workspace_is_not_reused(world):
+    world.start = "blocked"
+    with pytest.raises(launcher.LaunchFailure):
+        ensure(world, new_rec(world))
+    stale = last(world)["pane"]
+    world.start = "ready"
+    del world.agents[stale]
+    world.panes[stale] = "w99"  # herdr handed the id to another workspace
+    assert ensure(world, last(world)) == "working"
+    assert last(world)["pane"] != stale and len(herdr_calls(world, "tab", "create")) == 2
+
+
+def test_the_startup_prompt_is_fixed_once_and_a_retry_sends_the_same_bytes(world):
+    briefs = iter(["first brief\n", "second brief\n"])
+    world.start = "blocked"
+    rec = new_rec(world)
+    with pytest.raises(launcher.LaunchFailure):
+        launcher.ensure(rec, world.saved.append, world.dir, lambda r, g: next(briefs), hook=HOOK)
+    first = rec["text"]
+    world.agents[rec["pane"]]["agent_status"] = "idle"
+    assert launcher.ensure(rec, world.saved.append, world.dir, lambda r, g: next(briefs), hook=HOOK) == "working"
+    assert rec["text"] == first and world.submitted == [first] and "first brief" in first
 
 
 def test_a_left_over_branch_without_commits_is_fast_forwarded_and_reused(world):
@@ -415,5 +547,26 @@ def test_a_missing_prompt_file_fails_the_launch_before_any_agent_starts(world, m
     rec = new_rec(world)
     save = world.saved.append
     with pytest.raises(FileNotFoundError):
-        launcher.ensure(rec, save, world.dir, lambda r, g: intake.brief("o/r", 1, False) + adhoc.footer(run))
+        launcher.ensure(rec, save, world.dir, lambda r, g: intake.brief("o/r", 1, False) + adhoc.footer(run), hook=HOOK)
     assert not herdr_calls(world, "agent", "start") and not herdr_calls(world, "agent", "prompt")
+
+
+def test_pull_requests_name_the_open_and_merged_ones_not_a_closed_one(world):
+    world.prs = [{"url": "u1", "state": "OPEN"}, {"url": "u2", "state": "MERGED"}, {"url": "u3", "state": "CLOSED"}]
+    assert launcher.pull_requests("o/r", "fix/x") == ["u1", "u2"]
+
+
+def test_close_tab_removes_the_pane_and_a_second_close_runs_no_command(world):
+    path, _ = world.worktree(world.clone, "fix/x")
+    pane = herdr.open_tab(world.worktrees[path]["workspace"], path, "l", [], "run-x")
+    herdr.close_tab(pane)
+    assert herdr.pane(pane) is None
+    world.calls.clear()
+    herdr.close_tab(pane)
+    assert not herdr_calls(world, "pane", "close")
+
+
+def test_a_prompt_hc_wrapped_is_evidence_of_the_text_inside(world):
+    launcher.prompt_seen(world.dir, {"prompt": '<hc from="t48">Approve: the human approved Proposal v1 abc.</hc>',
+                                     "session_id": "s"})
+    assert launcher.seen(world.dir, hashlib.sha256(b"Approve: the human approved Proposal v1 abc.").hexdigest())

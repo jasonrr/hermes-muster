@@ -4,7 +4,8 @@ Every shape here was checked live on 2026-11-12 (docs/plans/2026-11-12-orca-host
 handles go stale when Orca restarts, and its rows come back orphaned (no title, no agent, recordedPaneKey = the old
 tab:leaf), so muster's pane is its own durable key, "orca:<worktree id>#<title>#<tab id>:<leaf id>", resolved on
 every call. An orphaned match is unknown, never gone. Orca's agent detection rides on its wrapper around `claude`
-in its shells, so Claude is typed into a shell, never exec'd with `env`.
+in its shells (a shim first on the shell's PATH), so Claude is typed into a shell; a role run's `env -i` line keeps
+that PATH (hosts.clean_env).
 """
 
 import hashlib
@@ -15,8 +16,20 @@ import shlex
 import time
 from pathlib import Path
 
-from .. import core
-from . import QUIET, READY, Blocked, NotReady, helper, processes, program, under
+from .. import config, core
+from . import (
+    QUIET,
+    READY,
+    Blocked,
+    NotReady,
+    clean_env,
+    git_worktrees,
+    helper,
+    processes,
+    program,
+    runs,
+    under,
+)
 
 NAME = "orca"
 ROOT = "~/orca/workspaces"  # Orca's default workspace directory: <ROOT>/<clone dir name>/<worktree name>
@@ -60,19 +73,7 @@ def worktrees(clone):
         rid = known_repo(clone)
     except core.CommandError:
         rid = None
-    found, entry = [], None
-    for line in core.run(["git", "-C", str(clone), "worktree", "list", "--porcelain"]).splitlines() + [""]:
-        if line.startswith("worktree "):
-            entry = {"path": line[len("worktree "):], "branch": None}
-        elif line.startswith("branch ") and entry:
-            entry["branch"] = line[len("branch "):].removeprefix("refs/heads/")
-        elif not line and entry:
-            found.append(entry)
-            entry = None
-    for n, wt in enumerate(found):
-        wt["is_linked_worktree"] = n > 0  # git lists the main checkout first
-        wt["open_workspace_id"] = f"{rid}::{wt['path']}" if rid else None
-    return found
+    return [{**wt, "open_workspace_id": f"{rid}::{wt['path']}" if rid else None} for wt in git_worktrees(clone)]
 
 
 def create_worktree(clone, branch, base, path, label):
@@ -196,6 +197,12 @@ def open_tab(workspace, path, label, env, title):
     return pane_id
 
 
+def close_tab(pane):
+    if find(pane) is None:
+        return
+    core.run(close_argv({"pane": pane}))
+
+
 def agent(target):
     """The agent in a pane (a key) or under a name (a pane title anywhere), in herdr's shape; None when there is
     none. Raises when Orca cannot tell (an orphaned terminal). A pane key's name is the title in the key, which
@@ -227,15 +234,17 @@ def agent(target):
             "pane_id": pane_id, "workspace_id": workspace}
 
 
-def start_agent(name, kind, pane_id, args, env):
-    """Type `export <env>; <kind> <args>` into the pane's shell, then wait until Claude is ready or shows a dialog
-    (herdr's start contract)."""
+def start_agent(name, kind, pane_id, argv, env, clean=False):
+    """Type `export <env>; <argv>` into the pane's shell, or `env -i … <argv>` when clean (hosts.clean_env),
+    then wait until the agent is ready or shows a dialog (herdr's start contract)."""
     # ponytail: a crash after typing and before the agent shows (up to START_WAIT) leaves recovery typing the line
     # again, into Claude this time; it then reads busy and a person recovers. Check the shell's children first if
     # that ever happens.
     row = live(pane_id)
-    line = " ".join(shlex.quote(a) for a in [kind, *args])
-    if env:
+    line = " ".join(shlex.quote(a) for a in argv)
+    if clean:
+        line = clean_env(env) + " " + line
+    elif env:
         line = "export " + " ".join(shlex.quote(pair) for pair in env) + "; " + line
     result("terminal", "send", "--terminal", row["handle"], "--text", line, "--enter")
     deadline = clock() + START_WAIT
@@ -321,17 +330,18 @@ def quiet(workspace):
         raise NotReady(f"{path}: {len(rows)} terminals but {len(roots)} shells: a shell left the checkout")
     if len(roots) > len(rows):
         raise NotReady(f"{path}: {len(roots)} shells but {len(rows)} terminals: a shell from outside Orca is here")
-    kind, agents_running = core.adapter().KIND, 0
+    agents_running = 0
     for shell in roots:
         tree = under(shell, table)
         for _, depth, command in tree:
-            if depth == 1 and program(command) == kind:
+            # No record here: a workspace runs one run's agent, of whichever kind (hosts.runs: pi runs under node).
+            if depth == 1 and any(runs(command.split(), kind) for kind in config.KINDS):
                 agents_running += 1  # judged by Orca's state above
             elif not (depth == 1 and program(command) in QUIET) and not helper(command):
                 raise NotReady(f"{path}: {command[:80]} is running")
         seen.append([shell, [p for p, _, _ in tree]])
     if agents_running > len(showing):
-        raise NotReady(f"{path}: {agents_running} {kind} processes but Orca shows no state for "
+        raise NotReady(f"{path}: {agents_running} agent processes but Orca shows no state for "
                        f"{agents_running - len(showing)} of them")
     return seen
 

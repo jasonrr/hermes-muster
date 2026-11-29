@@ -85,7 +85,8 @@ def test_every_prompt_the_code_names_ships_in_git_and_none_is_orphaned():
     tracked = subprocess.run(["git", "ls-files", "prompts"], cwd=ROOT, capture_output=True, text=True,
                              check=True).stdout.split()
     source = "".join(p.read_text() for p in [ROOT / "__init__.py", *(ROOT / "muster").glob("*.py")])
-    named = set(re.findall(r'\b(?:config\.)?prompt\("([\w-]+)"', source)) | {"dispatch", "escalation", "review-standard", "builder-workflow"}
+    named = set(re.findall(r'\b(?:config\.)?prompt\("([\w-]+)"', source)) | {"dispatch", "escalation", "review-standard", "builder-workflow",
+                                                                                "role-coder", "role-debugger", "role-reviewer", "role-planner"}
     assert {f"prompts/{n}.md" for n in named} | {"prompts/README.md"} == set(tracked)
 
 
@@ -123,3 +124,33 @@ def test_both_briefs_carry_the_dependency_setup_section():
 def test_a_placeholder_without_a_value_raises():
     with pytest.raises(KeyError):
         config.prompt("design-reply-approve")
+
+
+def test_muster_cli_names_the_command_for_each_mode(standalone_home, monkeypatch):
+    monkeypatch.setattr(config, "hermes_bin", lambda: HERMES)
+    assert config.muster_cli() == f"{HERMES} muster"
+    monkeypatch.setattr(config, "standalone", True)
+    assert config.muster_cli() == "/bin/muster"
+
+
+def test_the_standalone_briefs_tell_the_agent_to_run_muster(standalone_home, monkeypatch):
+    monkeypatch.setattr(config, "standalone", True)
+    texts = [intake.brief("o/r", 1, True), adhoc.footer({"card": "t_1", "repo": "o/r", "branch": "feat/a", "base": "main"}),
+             hold.wire({"repo": "o/r", "issue": 9, "candidates": [{"issue": 5, "card": "t_5"}], "reason": "r",
+                        "card": "t_h", "event": "e1"}),
+             decisions.wire_text({"origin": None, "id": "r1", "cycle": 1, "pr": "https://github.com/o/r/pull/1"},
+                                 {"kind": "issue"}, "text")]
+    for text in texts:
+        assert "/bin/muster hook" in text
+        assert "hermes muster" not in text
+
+@pytest.mark.parametrize("kind", ["codex", "pi", "omp"])
+def test_a_kind_without_an_ask_dialog_asks_by_hook_notification(kind):
+    issue = intake.brief("o/r", 1, False, kind=kind)
+    footer = adhoc.footer({"card": "t_1", "repo": "o/r", "branch": "feat/a", "base": "main", "launch": {"kind": kind}})
+    for text, hook in ((issue, f"{config.muster_cli()} hook"), (footer, f"{config.muster_cli()} hook --card t_1")):
+        assert f"`{hook} notification <<'MUSTER_QUESTION'`" in text and f"`{hook} propose <file>`" in text
+        assert '{"message"' not in text and "/tmp/" not in text  # plain text in a here-document, no JSON, no shared file
+        assert "AskUserQuestion" not in text
+        assert "never use a built-in question or input-request tool" in text and "not watching this pane" in text
+    assert "AskUserQuestion" in intake.brief("o/r", 1, False)  # claude, the default, is unchanged

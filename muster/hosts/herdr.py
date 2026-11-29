@@ -6,12 +6,16 @@ why. Moved from launcher.py and cleanup.py unchanged when the host seam came in.
 
 import hashlib
 import json
+import time
 from pathlib import Path
 
 from .. import core
-from . import READY, Blocked, NotReady, QUIET, helper, processes, under
+from . import READY, SHELLS, Blocked, NotReady, QUIET, clean_env, helper, processes, program, under
 
 NAME = "herdr"
+CLEAN_SHELL = ["/bin/zsh", "-f"]  # a role pane's shell: built from nothing, and -f reads no rc file to export again
+SHELL_WAIT = 10  # s the clean shell may take to replace the tab's (under 1 s observed)
+clock, sleep = time.time, time.sleep  # tests replace both
 
 
 def result(*args):
@@ -61,6 +65,12 @@ def open_tab(workspace, path, label, env, title):
     return json.loads(core.run([*argv, "--no-focus"]))["result"]["root_pane"]["pane_id"]
 
 
+def close_tab(pane_id):
+    if pane(pane_id) is None:
+        return
+    core.run(["herdr", "pane", "close", pane_id])
+
+
 def agent(target):
     """herdr's agent for a pane or name, or None when herdr says there is none. Raises when herdr fails."""
     try:
@@ -71,9 +81,36 @@ def agent(target):
         raise
 
 
-def start_agent(name, kind, pane_id, args, env):
-    """env: unused (the tab already carries it). herdr returns once Claude is idle-ready."""
-    core.run(["herdr", "agent", "start", name, "--kind", kind, "--pane", pane_id, "--timeout", "120000", "--", *args])
+def foreground(pane_id):
+    """The argv of the pane's foreground process; None when there is not exactly one, or herdr cannot say now."""
+    try:
+        found = result("pane", "process-info", "--pane", pane_id)["process_info"]["foreground_processes"]
+        return found[0]["argv"] if len(found) == 1 else None
+    except (core.CommandError, KeyError, IndexError, TypeError):
+        return None
+
+
+def start_agent(name, kind, pane_id, argv, env, clean=False):
+    """env: unused (the tab already carries it). herdr returns once the agent is idle-ready. herdr types kind itself (--kind is its
+    canonical executable), so argv's program word is dropped, and when clean that shell is first replaced by CLEAN_SHELL under `env -i` (hosts.clean_env),
+    and herdr still detects the agent there (checked 2026-11-28, herdr 0.9.5)."""
+    if argv[0].rsplit("/", 1)[-1] != kind:
+        raise core.CommandError(f"herdr: the herdr host starts {kind} itself and cannot start it through a wrapper "
+                                f"({' '.join(argv)[:80]})")
+    if clean:
+        now = foreground(pane_id)
+        if now is None:  # never start a role's Claude in a shell that may still carry everything
+            raise core.CommandError(f"herdr: cannot tell what runs in {pane_id}; nothing typed")
+        # A pane already past its plain shell (the clean one, or a Claude a crashed start left booting there) gets
+        # nothing typed: in Claude the line would be a prompt.
+        if now != CLEAN_SHELL and program(now[0]) in SHELLS:
+            core.run(["herdr", "pane", "run", pane_id, f"exec {clean_env(env)} {' '.join(CLEAN_SHELL)}"])
+            deadline = clock() + SHELL_WAIT
+            while foreground(pane_id) != CLEAN_SHELL:
+                if clock() >= deadline:
+                    raise core.CommandError(f"herdr: the clean shell did not start in {pane_id} within {SHELL_WAIT} s")
+                sleep(0.5)
+    core.run(["herdr", "agent", "start", name, "--kind", kind, "--pane", pane_id, "--timeout", "120000", "--", *argv[1:]])
 
 
 def prompt(pane_id, text):

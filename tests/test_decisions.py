@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import os
 import re
 import threading
+import time
 
 import pytest
 
@@ -111,7 +113,8 @@ def test_run_of_adhoc_run():
     (runs.run_dir("t_9") / "run.json").write_text(json.dumps(run))
     assert decisions.run_of("t_9") == {
         "repo": "acme/app", "branch": "muster/x", "base": "main", "worktree": "/wt", "pane": "p_1",
-        "title": "T", "evidence_dir": str(runs.run_dir("t_9")), "kind": "adhoc", "card": "t_9", "host": None}
+        "title": "T", "evidence_dir": str(runs.run_dir("t_9")), "kind": "adhoc", "card": "t_9", "host": None,
+        "agent_kind": "claude"}
 
 
 def show(monkeypatch, *bodies):
@@ -127,7 +130,8 @@ def test_run_of_issue_run_takes_the_newest_links_comment(monkeypatch):
          f"{core.LINKS_PREFIX} {json.dumps(new)}", "later chatter")
     assert decisions.run_of("t_5") == {
         "repo": "acme/app", "issue": 3, "branch": "muster/3", "base": "main", "worktree": "/wt",
-        "pane": "p_new", "title": "T", "evidence_dir": "/launch", "kind": "issue", "card": "t_5", "host": None}
+        "pane": "p_new", "title": "T", "evidence_dir": "/launch", "kind": "issue", "card": "t_5", "host": None,
+        "agent_kind": "claude"}
 
 
 def test_run_of_issue_run_without_branch_falls_back_to_the_prefix(monkeypatch):
@@ -302,6 +306,9 @@ def test_the_checked_handoff_is_stored_whole_and_refused_when_too_long(world, tm
     assert req["activation"] == handoff and decisions.fresh(req)["activation"] == handoff
     for r in decisions.for_ledger("t_1", "build"):
         decisions.transition(r["id"], ("open",), "stale")
+    assert decisions.recommend(rec_args(tmp_path, activation="x" * decisions.FEEDBACK_MAX)) == 0  # at the limit: kept
+    for r in decisions.for_ledger("t_1", "build"):
+        decisions.transition(r["id"], ("open",), "stale")
     made = len(decisions.for_ledger("t_1", "build"))
     assert decisions.recommend(rec_args(tmp_path, activation="x" * (decisions.FEEDBACK_MAX + 1))) == 1
     err = capsys.readouterr().err
@@ -373,6 +380,7 @@ def test_refuses_empty_or_oversize_files(world, tmp_path, capsys):
     assert decisions.recommend(rec_args(tmp_path, review="  \n")) == 1
     assert decisions.recommend(rec_args(tmp_path, "send-back", feedback="")) == 1
     assert decisions.recommend(rec_args(tmp_path, review="x" * (events.PROPOSAL_MAX + 1))) == 1
+    assert "bytes, over" in capsys.readouterr().err  # the file cap, not the later summary rule
     assert decisions.for_ledger("t_1") == []
 
 
@@ -908,7 +916,8 @@ def test_a_merge_with_steps_opens_one_blocked_activate_card_in_the_runs_thread(w
                                    "check are on the Activate card."))
     [(card, rec)] = world.cards.items()
     assert world.keys == {f"muster-activate:t_1:{HEAD}": card} and world.subscribed == [(card, "t_1")]
-    assert rec["status"] == "blocked" and rec["reason"] == "Merged; activation not verified.\n" + STEPS
+    assert rec["status"] == "blocked" and rec["reason"] == f"Merged; activation not verified.\n{URL}\n" + STEPS
+    assert URL in rec["reason"].splitlines()  # the alert shows only the block reason, so the link must be in it
     assert rec["title"] == "Activate · T (PR #9)" and URL in rec["body"]
     assert (progress.activity("t_1") / "activation").read_text() == f"steps {card}"
 
@@ -935,7 +944,8 @@ def test_another_recommendation_for_the_merged_head_is_flagged(world):
     rid = build(world, {"action": "merge"}, activation=STEPS, recommended="send-back")
     decisions.execute(rid)
     [rec] = world.cards.values()
-    assert rec["reason"].startswith("Merged; activation not verified.\nCoordinator recommended send-back, not merge")
+    assert rec["reason"].startswith(f"Merged; activation not verified.\n{URL}\nCoordinator recommended send-back, "
+                                    "not merge")
 
 
 def test_the_handoff_is_idempotent_across_the_tap_its_recovery_and_a_replay(world):
@@ -965,7 +975,7 @@ def test_a_legacy_none_without_a_reason_is_activation_unknown_not_nothing(world)
     decisions.execute(rid)
     assert "Activation unknown" in state(rid)[1] and "Nothing to activate" not in state(rid)[1]
     [rec] = world.cards.values()
-    assert rec["reason"].startswith("Activation unknown")
+    assert rec["reason"].startswith("Activation unknown") and rec["reason"].count(URL) == 1
 
 
 def merges_another_head_then_raises(world, monkeypatch):
@@ -990,6 +1000,7 @@ def test_a_merge_of_another_head_never_uses_the_reviewed_heads_handoff_or_says_a
     assert "Activation unknown" in outcome and "Nothing to activate" not in outcome
     [(key, card)] = world.keys.items()
     assert key == f"muster-activate:t_1:{'b' * 40}" and world.cards[card]["reason"].startswith("Activation unknown")
+    assert world.cards[card]["reason"].count(URL) == 1  # "unknown" names the link already; not added twice
 
 
 def test_a_merge_read_back_without_a_head_opens_no_card_and_claims_no_commit(world):
@@ -1239,6 +1250,7 @@ def test_leave_pending_leaves_the_approval_question_open(world):
 
 @pytest.mark.parametrize("answer, reply, what", BOTH)
 def test_a_tap_before_the_builder_asks_is_kept_and_given_once_it_asks(world, answer, reply, what):
+    save_versions("one", "two")  # the reviewed version, PIN's v2, is the newest saved: not replaced
     rid = design(answer)
     decisions.execute(rid)
     assert state(rid)[0] == "executing" and decisions.for_ledger("t_1", "design") == [decisions.load(rid)]  # no re-ask
@@ -1290,7 +1302,7 @@ def test_a_human_answer_in_between_stands_and_is_never_retargeted(world, answer,
     rid = design(answer)
     decisions.execute(rid)
     status, outcome = state(rid)
-    assert status == "failed" and outcome == ("You already answered the builder's question about design v2: Revise: drop "
+    assert status == "stale" and outcome == ("You already answered the builder's question about design v2: Revise: drop "
                                               "the queue. Nothing else was sent.")
     assert decisions.load(ask)["answer"] == {"Approve this design 0?": "Revise: drop the queue"}
     second = approval()  # the same version asked again: an ended decision is never moved onto it
@@ -1305,7 +1317,7 @@ def test_a_question_that_ended_before_the_tap_is_not_answered_again(world, endin
     rid = design({"action": "approve"})
     decisions.execute(rid)
     if ending == "done":  # answered in the pane: that answer stands
-        assert state(rid) == ("failed", "You already answered the builder's question about design v2: Answered in the "
+        assert state(rid) == ("stale", "You already answered the builder's question about design v2: Answered in the "
                                         "pane. Nothing else was sent.")
     else:  # abandoned unanswered: the tap waits for the builder to ask again
         assert state(rid)[0] == "executing"
@@ -1327,7 +1339,7 @@ def test_a_question_answered_between_scans_ends_an_early_tap_and_a_later_one_get
         decisions.recover(decisions.load(rid))
     else:
         assert settle(rid) is None
-    assert state(rid) == ("failed", "You already answered the builder's question about design v2: Request changes. "
+    assert state(rid) == ("stale", "You already answered the builder's question about design v2: Request changes. "
                                     "Nothing else was sent.")
     q2 = approval()  # the same version asked again
     settle(rid)
@@ -1350,10 +1362,12 @@ def test_a_question_asked_after_an_early_tap_that_ended_unanswered_ends_it_undel
     assert decisions.load(q2)["status"] == "open" and "partial" not in decisions.load(q2)
 
 
-def test_a_question_that_ends_before_delivery_says_nothing_was_approved(world):
+@pytest.mark.parametrize("ending, outcome", [("stale", "Ended: the builder stopped waiting. Nothing was sent."),
+                                            ("done", "Answered in the pane")])  # done, but not by the bridge's delivery
+def test_a_question_that_ends_before_delivery_says_nothing_was_approved(world, ending, outcome):
     ask, rid = approval(), design({"action": "approve"})
     decisions.execute(rid)
-    decisions.transition(ask, ("answered",), "stale", outcome="Ended: the builder stopped waiting. Nothing was sent.")
+    decisions.transition(ask, ("answered",), ending, outcome=outcome)
     assert settle(rid) is None
     assert state(rid) == ("failed", "Not delivered: the builder's question ended without it. Nothing was approved.")
 
@@ -1382,9 +1396,19 @@ def test_recovery_acts_only_on_the_question_it_chose(world):
     q2 = approval()  # the same pin asked again
     decisions.recover(decisions.load(rid))
     status, outcome = state(rid)
-    assert status == "failed" and "You already answered this on the builder's question: Revise" in outcome
+    assert status == "stale" and "You already answered this on the builder's question: Revise" in outcome
     assert decisions.load(q2)["status"] == "open"
     assert decisions.load(q1)["answer"] == {"Approve this design 0?": "Revise; do not implement."}
+
+
+def test_a_cancelled_question_holding_a_part_is_a_failed_delivery_not_superseded(world):
+    q1, rid = approval(questions=2), design({"action": "approve"})
+    decisions.transition(rid, ("answered",), "executing", intent={"reply": APPROVE, "question": q1})  # then killed
+    decisions.answer_part(q1, 0, ["Revise; do not implement", None], 2, lambda parts: {})
+    decisions.transition(q1, ("open",), "stale", outcome="Cancelled in the pane")  # nothing reached the builder
+    decisions.recover(decisions.load(rid))
+    assert state(rid) == ("failed", "You already answered this on the builder's question: Revise; do not implement"
+                                    ". Nothing else was sent.")
 
 
 def test_recovery_answers_the_chosen_question_when_it_is_still_open(world):
@@ -1549,3 +1573,151 @@ def test_a_cards_documents_are_the_pinned_proposal_and_the_whole_review(world, t
     decisions.transition(build["id"], ("open",), "stale")
     assert decisions.recommend(rec_args(tmp_path, review="Short." + LINES)) == 0  # no summary: the card is the review
     assert shared.documents(decisions.load(capsys.readouterr().out.strip())) == []
+
+
+def typed_design(world, answer, agent_kind="codex"):
+    """An answered design request on a run of agent_kind. Not named design: tests/test_decisions.py:1187 has one.
+    decisions.create(kind, ledger, **fields) (decisions.py:65) saves the fields as given; run_of is the world
+    fixture's stub (line 248), so the run _type_design types into is world.run_dict: RUN's pane "p_1", no host (herdr,
+    hosts.of), and evidence_dir = world.evidence, where World.run's herdr agent prompt records the hook's evidence."""
+    req = decisions.create("design", "t_1", run={**world.run_dict, "agent_kind": agent_kind},
+                           proposal={"version": 2, "sha": "abc"}, review="r", summary=None, feedback="Use a list.",
+                           wait=None, actions=["approve", "send-back", "nothing"],
+                           choices=[["Approve v2", "Send back", "Do nothing"]],
+                           questions=[{"text": "t", "header": "Design", "multi": False, "options": []}])
+    return decisions.transition(req["id"], ("open",), "answered", answer=answer)[0]["id"]
+
+
+def retries(rid):
+    return [r for r in decisions.for_ledger("t_1", "design") if r.get("retry_of") == rid]
+
+
+def test_a_design_approval_is_typed_into_a_pane_without_an_ask_dialog(world):
+    rid = typed_design(world, {"action": "approve"})
+    decisions.execute(rid, "b1")
+    status, outcome = state(rid)
+    assert status == "done" and outcome.startswith("✅ Approved")
+    assert world.prompts == ["Approve: the human approved Proposal v2 abc."]
+    assert decisions.load(rid)["intent"]["typed"] is True
+    assert decisions.settle_design(decisions.load(rid)) is None
+
+
+@pytest.mark.parametrize("agent, why", [({"agent_status": "working"}, "busy"), (None, "gone")])
+def test_a_typed_verdict_to_a_busy_or_gone_agent_offers_a_retry(world, agent, why):
+    world.agent = agent
+    rid = typed_design(world, {"action": "send-back"})
+    decisions.execute(rid)
+    decisions.execute(rid)  # a second delivery of the same tap
+    status, outcome = state(rid)
+    assert status == "done" and outcome.startswith("⚠️ Needs attention\n")  # not terminal: the human can tap again
+    assert why in outcome and "a retry is available below" in outcome and outcome.endswith("The revisions were not sent.")
+    assert world.prompts == []
+    [retry] = retries(rid)  # offered once
+    assert retry["status"] == "open" and retry["proposal"] == {"version": 2, "sha": "abc"}
+    assert retry["run"]["agent_kind"] == "codex" and retry["feedback"] == "Use a list."
+    world.agent = {"agent_status": "idle"}  # the human taps again once the builder is free
+    decisions.transition(retry["id"], ("open",), "answered", answer={"action": "send-back"})
+    decisions.execute(retry["id"])
+    assert state(retry["id"])[0] == "done" and len(world.prompts) == 1
+
+
+def test_a_typed_verdict_for_a_replaced_version_is_not_sent(world, monkeypatch):
+    monkeypatch.setattr(events, "versions", lambda ledger: [1, 2, 3])
+    rid = typed_design(world, {"action": "approve"})
+    decisions.execute(rid)
+    assert state(rid) == ("failed", "Design v3 replaced v2 before the builder asked. Nothing was approved.")
+    assert world.prompts == [] and retries(rid) == []
+
+
+def test_a_claude_design_approval_still_waits_for_its_question(world):
+    rid = typed_design(world, {"action": "approve"}, agent_kind="claude")
+    decisions.execute(rid)
+    assert state(rid)[0] == "executing" and world.prompts == [] and "typed" not in decisions.load(rid)["intent"]
+
+
+def test_an_interrupted_typed_verdict_never_types_again_on_recovery(world):
+    reply = "Approve: the human approved Proposal v2 abc."
+    rid = typed_design(world, {"action": "approve"})
+    decisions.transition(rid, ("answered",), "executing", intent={"reply": reply, "action": "approve", "typed": True})
+    decisions.recover(decisions.load(rid))
+    decisions.recover(decisions.load(rid))
+    status, outcome = state(rid)
+    assert status == "done" and outcome.startswith("⚠️ Needs attention\n") and "a retry is available below" in outcome
+    assert world.prompts == [] and len(retries(rid)) == 1
+
+
+def test_an_interrupted_typed_verdict_the_hook_saw_is_finished_as_delivered(world):
+    reply = "Approve: the human approved Proposal v2 abc."
+    rid = typed_design(world, {"action": "approve"})
+    decisions.transition(rid, ("answered",), "executing", intent={"reply": reply, "action": "approve", "typed": True})
+    launcher.prompt_seen(world.evidence, {"prompt": reply, "session_id": "s"})
+    decisions.recover(decisions.load(rid))
+    assert state(rid)[0] == "done" and state(rid)[1].startswith("✅ Approved") and world.prompts == [] and retries(rid) == []
+
+
+def test_a_typed_revision_to_a_busy_builder_is_what_the_retry_carries(world):
+    world.agent = {"agent_status": "working"}
+    rid = typed_design(world, {"action": "send-back", "text": "replace: use a dict"})
+    decisions.execute(rid)
+    [retry] = retries(rid)
+    assert retry["feedback"] == "use a dict"
+    text = retry["questions"][0]["text"]
+    assert "use a dict" in text and "Use a list." not in text
+    world.agent = {"agent_status": "idle"}
+    decisions.transition(retry["id"], ("open",), "answered", answer={"action": "send-back"})
+    decisions.execute(retry["id"])
+    assert state(retry["id"])[0] == "done" and len(world.prompts) == 1 and "use a dict" in world.prompts[0]
+    assert "use a dict" in world.prompts[0] and "Use a list." not in world.prompts[0]
+
+
+def stamp(ledger, version, at):
+    path = events.proposals(ledger) / f"v{version}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"v{version}")
+    os.utime(path, (at, at))
+
+
+def test_a_pane_answer_before_the_review_request_existed_stops_the_typed_verdict(world):
+    now = int(time.time())
+    stamp("t_1", 2, now - 100)  # the builder proposed v2, then the human typed their own answer in the pane
+    rid = typed_design(world, {"action": "approve"})
+    launcher.prompt_seen(world.evidence, {"prompt": "do it my way", "session_id": "s"})
+    decisions.update(rid, created_at=now + 100)  # the review request came after that prompt
+    decisions.execute(rid)
+    assert state(rid) == ("failed", "Not delivered: the builder's question ended without it. Nothing was approved.")
+    assert world.prompts == []
+
+
+def test_a_typed_verdict_with_no_prompt_since_the_proposal_is_typed(world):
+    stamp("t_1", 2, int(time.time()) - 100)
+    rid = typed_design(world, {"action": "approve"})
+    decisions.execute(rid)
+    assert state(rid)[0] == "done" and len(world.prompts) == 1
+
+
+def test_a_second_round_verdict_is_typed_after_the_earlier_revise_prompt(world):
+    now = int(time.time())
+    launcher.prompt_seen(world.evidence, {"prompt": "Revise: the human asked for changes to Proposal v1 xyz.",
+                                          "session_id": "s"})
+    stamp("t_1", 2, now + 50)  # v2 came after that revise prompt
+    rid = typed_design(world, {"action": "approve"})
+    decisions.execute(rid)
+    assert state(rid)[0] == "done" and len(world.prompts) == 1
+
+
+def test_a_typed_verdict_after_the_pane_answered_the_builder_is_not_typed(world):
+    rid = typed_design(world, {"action": "approve"})
+    launcher.prompt_seen(world.evidence, {"prompt": "Do it my way instead.", "session_id": "s"})
+    decisions.execute(rid)
+    assert state(rid) == ("failed", "Not delivered: the builder's question ended without it. Nothing was approved.")
+    assert world.prompts == [] and retries(rid) == []
+
+
+def test_a_verdict_the_hook_saw_is_delivered_even_when_a_newer_version_came_before_recover(world, monkeypatch):
+    reply = "Revise: the human asked for changes to Proposal v2 abc."
+    rid = typed_design(world, {"action": "send-back"})
+    decisions.transition(rid, ("answered",), "executing", intent={"reply": reply, "action": "revise", "typed": True})
+    launcher.prompt_seen(world.evidence, {"prompt": reply, "session_id": "s"})  # typed and seen; muster died here
+    monkeypatch.setattr(events, "versions", lambda ledger: [1, 2, 3])  # the builder then proposed v3
+    decisions.recover(decisions.load(rid))
+    assert state(rid)[0] == "done" and world.prompts == []

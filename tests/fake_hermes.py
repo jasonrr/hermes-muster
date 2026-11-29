@@ -1,9 +1,11 @@
 """The slice of Hermes the gateway touches: tools.clarify_gateway (real semantics), telegram.ext, an adapter.
 
 clarify_gateway mirrors hermes-agent/tools/clarify_gateway.py: register / wait_for_response (blocks, pops the
-entry) / resolve_gateway_clarify (False once resolved or unknown) / get_pending_for_session / mark_awaiting_text.
+entry) / resolve_gateway_clarify (False once resolved or unknown) / get_pending_for_session / mark_awaiting_text /
+attempt_text_response (per question, as the gateway calls it since hermes-agent#156130).
 """
 
+import dataclasses
 import json
 import sys
 import threading
@@ -113,17 +115,15 @@ def clarify_module():
             return text, None
         return None, "invalid_selection" if shaped else "prose"
 
-    def attempt_text_response_for_session(session_key, response):
-        entry = get_pending_for_session(session_key, include_choice_prompts=True)
-        if entry is None:
+    def attempt_text_response(clarify_id, response):
+        with mod._lock:
+            entry = mod._entries.get(clarify_id)
+        if entry is None or entry.event.is_set():
             return mod.TEXT_NO_PENDING
         value, reason = coerce(entry, response)
         if value is None:
             return mod.TEXT_REJECTED_SELECTION if reason == "invalid_selection" else mod.TEXT_REJECTED_PROSE
         return mod.TEXT_RESOLVED if resolve_gateway_clarify(entry.clarify_id, value) else mod.TEXT_NO_PENDING
-
-    def resolve_text_response_for_session(session_key, response):
-        return attempt_text_response_for_session(session_key, response) == mod.TEXT_RESOLVED
 
     mod.TEXT_RESOLVED, mod.TEXT_REJECTED_PROSE = "resolved", "rejected_prose"
     mod.TEXT_REJECTED_SELECTION, mod.TEXT_NO_PENDING = "rejected_selection", "no_pending"
@@ -131,8 +131,7 @@ def clarify_module():
     mod.register, mod.wait_for_response = register, wait_for_response
     mod.resolve_gateway_clarify, mod.get_pending_for_session = resolve_gateway_clarify, get_pending_for_session
     mod.mark_awaiting_text, mod.clear_session = mark_awaiting_text, clear_session
-    mod.attempt_text_response_for_session = attempt_text_response_for_session
-    mod.resolve_text_response_for_session = resolve_text_response_for_session
+    mod.attempt_text_response = attempt_text_response
     return mod
 
 
@@ -233,7 +232,7 @@ class Adapter:
         self.fail_edits = 0
         self._n = 100
         self._approval_state = {}  # approval id -> session key, as the Telegram adapter keeps it
-        self._clarify_state = {}  # clarify id -> session key, likewise
+        self._clarify_state = {}  # clarify id -> ClarifyPrompt, as the Telegram adapter keeps it
         self.bot = None  # the Bot whose forum the topics live in (Application.bot)
         self.creates = []  # scripted create_handoff_thread outcomes: "ok", "lost" (made, no reply) or "fail"
         self.notes = []  # send(): (chat, text, thread)
@@ -272,7 +271,7 @@ class Adapter:
         return SimpleNamespace(success=True, message_id=str(self._n), error=None)
 
     async def _send_local_file(self, label, path, chat_id, reply_to, metadata, media_key, build_kwargs, on_error):
-        """Hermes's local-file send shell (telegram adapter.py:5341): a failure goes to `await on_error(e)`."""
+        """Hermes's local-file send shell (telegram_media_flood.py:114): a failure goes to `await on_error(e)`."""
         if self.fail_documents:
             self.fail_documents -= 1
             return await on_error(RuntimeError("Request Entity Too Large"))
@@ -306,7 +305,7 @@ class Adapter:
         buttons = [(b.text, b.callback_data) for row in keyboard.inline_keyboard for b in row]
         cid = buttons[0][1].split(":")[1]
         self.sent.append({"chat": chat_id, "text": text, "buttons": buttons, "cid": cid, "parse_mode": parse_mode,
-                          "session": self._clarify_state[cid], "mid": str(self._n),
+                          "session": self._clarify_state[cid].session_key, "mid": str(self._n),
                           "thread": self.landing({"thread_id": thread_id} if thread_id else metadata)})
         return SimpleNamespace(success=True, message_id=str(self._n), error=None)
 
@@ -385,6 +384,18 @@ class InlineKeyboardMarkup:
         self.inline_keyboard = inline_keyboard
 
 
+@dataclasses.dataclass(frozen=True)
+class ClarifyPrompt:
+    """plugins/platforms/telegram/telegram_clarify_binding.py: Hermes's tap handler reads `session_key` and
+    `message_id` off the record, so a bare session key there breaks every tap."""
+    session_key: str
+    message_id: str = None
+
+    @classmethod
+    def from_sent(cls, session_key, msg):
+        return cls(session_key, str(msg.message_id))
+
+
 OTHER = "✏️ Other (type answer)"  # Hermes's English platform.telegram.prompt.other
 
 
@@ -450,9 +461,12 @@ def install(monkeypatch):
     redact.redact_approval_display = lambda text, force=False, prose=False: redact.redact_sensitive_text(
         str(text or ""), force=force)
     agent.redact = redact
+    binding = types.ModuleType("plugins.platforms.telegram.telegram_clarify_binding")
+    binding.ClarifyPrompt = ClarifyPrompt
+    packages = [(name, types.ModuleType(name)) for name in ("plugins", "plugins.platforms", "plugins.platforms.telegram")]
     for name, mod in (("telegram.constants", constants), ("agent", agent), ("agent.i18n", i18n), ("agent.redact", redact), ("tools", tools), ("tools.clarify_gateway", clarify), ("tools.approval", approval),
                       ("tools.approval_gateway_wait", wait), ("telegram", telegram),
-                      ("telegram.ext", ext)):
+                      ("telegram.ext", ext), *packages, (binding.__name__, binding)):
         monkeypatch.setitem(sys.modules, name, mod)
     return clarify
 

@@ -1,10 +1,10 @@
 name: muster
 version: "0.1.0"
-description: Brings human-directed coding agents into your workflow. An approved GitHub issue or an ad-hoc request becomes a Claude Code run in a herdr or Orca worktree pane, tracked on a Hermes kanban card; questions, design approvals, build reviews and merges are decided in Telegram or Slack, and finished workspaces are cleaned up. Disclosure — shells out to gh, git, herdr or orca, lsof and hermes; starts interactive agent panes on this machine; uses your gh login (or a GH_CONFIG_DIR you name); writes worktrees under ~/.herdr/worktrees or ~/orca/workspaces and removes finished ones after backing up unsaved work; registers Telegram callback guards or Slack action handlers, for the selected platform only, and a pre_gateway_dispatch hook in the gateway; presents decisions with Hermes's own clarify prompts and approval cards on Telegram, and its own Block Kit messages on Slack; with notify_topics, keeps one Telegram forum topic or Slack thread per run; merges a pull request only on an approver's tap.
+description: Brings human-directed coding agents into your workflow. An approved GitHub issue or an ad-hoc request becomes a coding-agent run (Claude Code, Codex, pi or omp) in a herdr TUI, Orca or Herdr desktop app (herdr-core) worktree pane, tracked on a Hermes kanban card; questions, design approvals, build reviews and merges are decided in Telegram or Slack, and finished workspaces are cleaned up. Disclosure — shells out to gh, git, herdr, orca, hc or herdr-app, lsof and hermes; starts interactive agent panes on this machine; uses your gh login (or a GH_CONFIG_DIR you name); writes worktrees under ~/.herdr/worktrees or ~/orca/workspaces and removes finished ones after backing up unsaved work; registers Telegram callback guards or Slack action handlers, for the selected platform only, and a pre_gateway_dispatch hook in the gateway; presents decisions with Hermes's own clarify prompts and approval cards on Telegram, and its own Block Kit messages on Slack; with notify_topics, keeps one Telegram forum topic or Slack thread per run; merges a pull request only on an approver's tap.
 manifest_version: 2
 provides_hooks: [pre_gateway_dispatch]
 license: MIT
-requires_hermes: ">=0.21.5"
+requires_hermes: ">=0.23.1"
 config_schema:
   label: {type: str, default: agent-ready, description: Label whose application by the approver authorizes work}
   bug_label: {type: str, default: bug, description: Issues carrying it are briefed as bugs}
@@ -15,9 +15,9 @@ config_schema:
   clone_root: {type: str, default: "~/Code", description: Where owner/name clones live when no path is given}
   board: {type: str, default: muster, description: Hermes kanban board slug; give muster its own board}
   operating_profile: {type: str, default: "", label: Operating profile, description: "The Hermes profile muster runs as. Empty = the profile it is enabled in. It checks the profile already running muster and never moves muster: any other name stops muster until it is cleared"}
-  agent_kind: {type: str, default: claude, choices: [claude], description: Coding agent CLI (v1 claude only)}
-  host: {type: str, default: herdr, choices: [herdr, orca], description: "Terminal host for new runs. Each run keeps the host it started on"}
-  agent_model: {type: str, default: opus, description: Model passed to the agent CLI}
+  agent_kind: {type: str, default: claude, choices: [claude, codex, pi, omp], description: "Coding agent CLI for new runs: claude, codex, pi or omp. Each run keeps the kind it started with"}
+  host: {type: str, default: herdr, choices: [herdr, orca, herdr-core], description: "Terminal host for new runs. Each run keeps the host it started on"}
+  agent_model: {type: str, default: "", description: "Model for the agent_kind CLI, passed as written (a Claude model name under agent_kind codex goes to Codex), so set the two together; empty = its own default (Claude Code: opus). A run on another kind (--agent) gets --model or that kind's own default"}
   branch_prefix: {type: str, default: "muster/", description: Issue branches are <prefix><number>}
   notify_platform: {type: str, default: telegram, choices: [telegram, slack]}
   notify_chat_id: {type: str, default: "", description: "Telegram: empty = DM the TELEGRAM_HOME_CHANNEL from $HERMES_HOME/.env. Slack: the channel id, required"}
@@ -29,6 +29,12 @@ config_schema:
   notes_dir: {type: str, default: "", description: Per-repo production notes; empty = plugin-data/muster/repos}
   workflow_prompt_file: {type: str, default: "", description: Replaces prompts/builder-workflow.md in every brief}
   worktrees: {type: str, default: "~/.herdr/worktrees"}
+  srt_bin: {type: str, default: srt, description: "Anthropic sandbox-runtime CLI used by role runs (muster launch --role)"}
+  sandbox_reads: {type: list, default: [], description: "Extra paths every role may read; the home folder is unreadable otherwise"}
+  role_prepare: {type: list, default: [], description: "owner/name=command, run once per worktree inside the wall before a role starts"}
+  role_prepare_domains: {type: list, default: [pypi.org, files.pythonhosted.org, registry.npmjs.org], description: "The only domains role_prepare may reach"}
+  reviewer_model: {type: list, default: [], description: "owner/name=model: the reviewer role's model for that repo; default sonnet"}
+  model_tiers: {type: list, default: [], description: "tier=model (sonnet=gpt-6.2-sol): the model a role or pipeline on an agent kind other than claude gets for haiku, sonnet or opus; a missing tier refuses the launch; ignored for claude"}
   project_owner: {type: str, default: "", description: "Optional GitHub Project (v2) owner; with project_number, its status moves on launch. Empty = off"}
   project_number: {type: int, default: 0, description: "That Project's number (gh project view <number> --owner <owner>); set both or neither"}
   project_status_field: {type: str, default: Status, description: Single-select field set on launch}

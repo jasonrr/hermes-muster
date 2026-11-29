@@ -33,9 +33,16 @@ def test_empty_means_the_profile_hermes_resolves(profiles, running):
     assert core.operating_profile() == running
 
 
-def test_a_setting_naming_the_running_profile_confirms_it(profiles, monkeypatch):
+@pytest.mark.parametrize("setting", ["bean", " bean\n"])
+def test_a_setting_naming_the_running_profile_confirms_it(profiles, monkeypatch, setting):
     profiles.running = "bean"
-    monkeypatch.setitem(config.settings, "operating_profile", "bean")
+    monkeypatch.setitem(config.settings, "operating_profile", setting)
+    assert core.operating_profile() == "bean"
+
+
+def test_a_blank_setting_means_the_running_profile(profiles, monkeypatch):
+    profiles.running = "bean"
+    monkeypatch.setitem(config.settings, "operating_profile", "  ")
     assert core.operating_profile() == "bean"
 
 
