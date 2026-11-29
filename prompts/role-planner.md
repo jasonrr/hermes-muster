@@ -11,8 +11,7 @@ The operating system enforces these walls. They are not suggestions and there is
 - Your home folder is unreadable. Git's own directory is read-only; `git add` and `git commit` fail: muster commits
   the plan.
 - You cannot ask the human a question. If the design cannot be planned as written, write why in
-  `$scratch/BLOCKED.md` and end your turn. The human is told.
-- A shell line can be refused by Claude Code's command check even inside the walls (seen: long chains with `cd` out of the worktree, `rm -rf`, paths built from variables). Run one plain command at a time, with absolute paths, and do throwaway work under `$scratch`. A refused command is not retried in another spelling.
+  `$scratch/BLOCKED.md` and end your turn. The human is told.$command_check
 
 Write a plan a fresh agent with no other context can execute. Each task is later given, alone, to a coder that
 sees nothing else of the plan, so every task must stand on its own. Read the code the design touches before you

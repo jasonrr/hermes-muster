@@ -265,11 +265,22 @@ def role_prepare(run, path, git_dir):
     return contract
 
 
+# What a role prompt says about the agent's own tools: Claude Code's words, or plain ones for a kind without them.
+ROLE_WORDS = {True: {"no_edit": ", and you have no Edit tool", "writer": "The Write tool and shell commands",
+                     "with_write": " with the Write tool"},
+              False: {"no_edit": "", "writer": "File edits and shell commands", "with_write": ""}}
+
+
 def role_footer(run, contract):
     directory = runs.run_dir(run["card"])
+    claude_kind = core.kind_of(run.get("launch")) == "claude"
+    work = directory / ("cache" if contract["prompt"] == "role-coder" else "scratch")
+    # Claude Code's command check refuses some shell lines even inside the wall (design point 7); another kind's shell
+    # puts the worktree's tools first on no PATH muster controls (measured 2026-11-29), so it is told to use their paths.
+    check = "\n" + (config.prompt("role-command-check", work=work) if claude_kind else config.prompt("role-tool-paths"))
     return "\n" + config.prompt(contract["prompt"], card=run["card"], repo=run["repo"], branch=run["branch"],
                                 base=run["base"], cache=directory / "cache", scratch=directory / "scratch",
-                                verify=run.get("verify") or "") + "\n"
+                                verify=run.get("verify") or "", command_check=check, **ROLE_WORDS[claude_kind]) + "\n"
 
 
 def said(text, limit=300):

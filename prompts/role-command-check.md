@@ -1,0 +1,1 @@
+- A shell line can be refused by Claude Code's command check even inside the walls (seen: long chains with `cd` out of the worktree, `rm -rf`, paths built from variables). Run one plain command at a time, with absolute paths, and do throwaway work under `$work`. A refused command is not retried in another spelling.

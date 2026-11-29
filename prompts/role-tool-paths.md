@@ -1,0 +1,1 @@
+- Your shell does not put the worktree's own tools first on `PATH`: run them by their path from the worktree root, for example `.venv/bin/pytest` or `node_modules/.bin/tsc`.
