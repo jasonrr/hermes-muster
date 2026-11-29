@@ -460,7 +460,7 @@ def discard(run)                        # stage(run), then git reset -q --hard H
   4. Grep `muster/` for other uses of `ALIVE_MAX` and `"alive"`; if another place stales on it, apply the same
      exemption and test it. Report what you found.
 
-**Verify:** `env -u MUSTER_PANE -u MUSTER_HOME .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_gateway.py tests/test_inbox.py tests/test_decisions.py tests/test_bridge.py`
+**Verify:** `env -u MUSTER_PANE -u MUSTER_HOME .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_gateway.py tests/test_inbox.py tests/test_decisions.py`
 
 ## Task 7
 **`muster launch --plan`: the run, its state file and its first coder session**

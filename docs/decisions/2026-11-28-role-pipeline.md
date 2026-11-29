@@ -97,3 +97,12 @@ Answered by the human on 2026-11-28:
 Still open:
 
 - Cost and time per task are unmeasured until the first real plan runs through it.
+
+## Deviations
+
+- T1 commit 07a89fc — deviation: written by the controller from the plan's complete code, no reviewer; marked xfail, not skip, so a test that starts passing shows — parked: none
+- T2 commit 22f3b9f — deviation: built in parallel with T3 to T6 (disjoint files; the controller made the commits); the CLI refusal test lives in tests/test_role_runs.py — parked: none
+- T3 commit b6a617f — deviation: none — parked: none
+- T4 commit 6a94ccb — deviation: review found herdr-core left a finished terminal; close_tab there now always runs end_step (follow-up commit) — parked: none
+- T5 commit 0327d41 — deviation: a shared `view` helper added — parked: none
+- T6 commit bd94474 — deviation: the plan's Verify named tests/test_bridge.py, whose SIGTERM tests hang; dropped from the command; reviewed by the controller (two one-line conditions) — parked: none
