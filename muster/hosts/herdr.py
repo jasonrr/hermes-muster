@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from .. import core
-from . import READY, Blocked, NotReady, QUIET, clean_env, helper, processes, under
+from . import READY, SHELLS, Blocked, NotReady, QUIET, clean_env, helper, processes, program, under
 
 NAME = "herdr"
 CLEAN_SHELL = ["/bin/zsh", "-f"]  # a role pane's shell: built from nothing, and -f reads no rc file to export again
@@ -76,9 +76,12 @@ def agent(target):
 
 
 def foreground(pane_id):
-    """The argv of the pane's foreground process, or None when there is not exactly one."""
-    found = result("pane", "process-info", "--pane", pane_id)["process_info"]["foreground_processes"]
-    return found[0]["argv"] if len(found) == 1 else None
+    """The argv of the pane's foreground process; None when there is not exactly one, or herdr cannot say now."""
+    try:
+        found = result("pane", "process-info", "--pane", pane_id)["process_info"]["foreground_processes"]
+        return found[0]["argv"] if len(found) == 1 else None
+    except (core.CommandError, KeyError, IndexError, TypeError):
+        return None
 
 
 def start_agent(name, kind, pane_id, args, env, clean=False):
@@ -86,12 +89,18 @@ def start_agent(name, kind, pane_id, args, env, clean=False):
     pane's shell itself, so when clean that shell is first replaced by CLEAN_SHELL under `env -i` (hosts.clean_env),
     and herdr still detects the agent there (checked 2026-11-28, herdr 0.9.5)."""
     if clean:
-        core.run(["herdr", "pane", "run", pane_id, f"exec {clean_env(env)} {' '.join(CLEAN_SHELL)}"])
-        deadline = clock() + SHELL_WAIT
-        while foreground(pane_id) != CLEAN_SHELL:
-            if clock() >= deadline:
-                raise core.CommandError(f"herdr: the clean shell did not start in {pane_id} within {SHELL_WAIT} s")
-            sleep(0.5)
+        now = foreground(pane_id)
+        if now is None:  # never start a role's Claude in a shell that may still carry everything
+            raise core.CommandError(f"herdr: cannot tell what runs in {pane_id}; nothing typed")
+        # A pane already past its plain shell (the clean one, or a Claude a crashed start left booting there) gets
+        # nothing typed: in Claude the line would be a prompt.
+        if now != CLEAN_SHELL and program(now[0]) in SHELLS:
+            core.run(["herdr", "pane", "run", pane_id, f"exec {clean_env(env)} {' '.join(CLEAN_SHELL)}"])
+            deadline = clock() + SHELL_WAIT
+            while foreground(pane_id) != CLEAN_SHELL:
+                if clock() >= deadline:
+                    raise core.CommandError(f"herdr: the clean shell did not start in {pane_id} within {SHELL_WAIT} s")
+                sleep(0.5)
     core.run(["herdr", "agent", "start", name, "--kind", kind, "--pane", pane_id, "--timeout", "120000", "--", *args])
 
 
