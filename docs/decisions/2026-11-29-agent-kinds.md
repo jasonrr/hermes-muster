@@ -104,3 +104,4 @@ Each ends with a live run on herdr-core against a throwaway repo, from a separat
 
 ## Deviations
 - T1 commit 8aaa225 — deviation: none (an unused import removed from muster/claude.py) — parked: none
+- T2 commit 6f6afb1 + e52672d — deviation: review fixes in e52672d: the word after `--` counts as the agent only after an interpreter or srt; a program path with a space is recognised; the herdr host refuses a wrapped command line; an unknown kind fails in launcher.plan — parked: none
