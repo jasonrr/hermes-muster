@@ -76,7 +76,7 @@ async def send_document(adapter, chat_id, path, name, caption, metadata=None):
     upload as `success=False` (the notice may still post). The failure text is redacted with Hermes's public
     `agent.redact.redact_sensitive_text`, since muster shows it on the card.
     """
-    async def failed(caught):  # redacted as Hermes redacts its Telegram errors (adapter.py:30): they reach the chat
+    async def failed(caught):  # redacted as Hermes redacts its Telegram errors (adapter.py:32): they reach the chat
         try:
             from agent.redact import redact_sensitive_text
 

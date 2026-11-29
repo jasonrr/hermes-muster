@@ -5,7 +5,7 @@ Muster does, start with the [README](../README.md).
 
 ## Requirements
 
-- Hermes >= 0.21.5, with its gateway running and connected to Telegram or Slack.
+- Hermes >= 0.23.1, with its gateway running and connected to Telegram or Slack.
 - herdr TUI >= 0.9.3, Orca (its runtime reachable whenever cron ticks: `orca serve service install`), **or** the Herdr desktop app (`herdr-core`, `hc` >= 0.1.20), `git`, `gh` (logged in) and Claude Code (`claude`). Claude Code is the only supported
   coding agent.
 - macOS or Linux.

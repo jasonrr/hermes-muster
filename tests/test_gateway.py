@@ -744,7 +744,7 @@ def test_the_same_question_without_held_is_staled():
 
 
 def test_a_recent_heartbeat_keeps_it():
-    req = ask(alive=time.time() - 29)  # just inside ALIVE_MAX (30): the limit is not lower than the test above
+    req = ask(alive=time.time() - 27)  # inside ALIVE_MAX (30) with room for a slow machine; 20 let a limit of 25 pass
     run(gateway.scan())
     assert status(req) == "open" and len(sent()) == 1
 

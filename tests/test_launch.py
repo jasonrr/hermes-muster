@@ -303,7 +303,7 @@ def test_a_prompt_that_matched_neither_working_nor_blocked_is_not_called_deliver
 def test_a_concurrent_retry_is_refused_not_queued(world):
     def hung(*_):
         raise TimeoutError("the second launch_lock queued instead of being refused")
-    signal.signal(signal.SIGALRM, hung)
+    before = signal.signal(signal.SIGALRM, hung)
     signal.alarm(10)  # a blocking flock would hang the run, not fail it
     try:
         with launcher.launch_lock(world.dir):
@@ -312,6 +312,7 @@ def test_a_concurrent_retry_is_refused_not_queued(world):
                     pass
     finally:
         signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
     assert caught.value.kind == "busy"
     with launcher.launch_lock(world.dir):  # released: the next one runs
         pass

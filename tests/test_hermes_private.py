@@ -122,7 +122,11 @@ def test_the_telegram_file_send_shell_send_document_relies_on_is_unchanged():
     names = [a.arg for a in shell.args.args]
     assert names[:9] == ["self", "label", "path", "chat_id", "reply_to", "metadata", "media_key", "build_kwargs", "on_error"]
     assert len(shell.args.defaults) == len(names) - 9  # anything Hermes added after on_error is optional
-    assert "TelegramMediaFloodMixin" in (HERMES / "plugins/platforms/telegram/adapter.py").read_text()
+    assert all(default is not None for default in shell.args.kw_defaults)  # and so is anything keyword-only
+    adapter = ast.parse((HERMES / "plugins/platforms/telegram/adapter.py").read_text())
+    cls = next(n for n in ast.walk(adapter) if isinstance(n, ast.ClassDef) and n.name == "TelegramAdapter")
+    assert "TelegramMediaFloodMixin" in [ast.unparse(b) for b in cls.bases]  # the adapter still gets the shell from it
+    assert not [n for n in ast.walk(adapter) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_send_local_file"]
     source = ast.get_source_segment(text, shell)
     # a failure is what on_error returns, never a notice's receipt. A request that may have reached the chat is
     # Hermes's own "ambiguous" success instead (unconfirmed_media_result), which muster reports as sent.

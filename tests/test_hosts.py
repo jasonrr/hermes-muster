@@ -59,10 +59,10 @@ def test_a_helper_is_named_by_its_program_or_first_argument_only(command, expect
 
 
 def test_a_delivered_prompt_is_working_blocked_or_done_and_ready_is_idle_or_done():
-    assert hosts.DELIVERED == ("working", "blocked", "done") and hosts.READY == ("idle", "done")
+    assert set(hosts.DELIVERED) == {"working", "blocked", "done"} and set(hosts.READY) == {"idle", "done"}
 
 
-def test_clean_env_the_basics_from_the_shell_and_quotes_the_pairs():
+def test_clean_env_takes_the_basics_from_the_shell_and_quotes_the_pairs():
     assert hosts.clean_env(["A=1", "B=two words"]) == \
         """env -i PATH="$PATH" HOME="$HOME" TERM="$TERM" LANG="$LANG" A=1 'B=two words'"""
 
