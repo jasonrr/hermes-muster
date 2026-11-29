@@ -40,6 +40,17 @@ Only when the human asks for coding work in a terminal pane.
      if neither exists, ask the human. Never make one up. When the agent stops, muster runs the command inside the
      same wall. If it passes, muster commits, pushes and opens the pull request itself. If it fails, nothing is
      published and the human is paged.
+   **Plans.** Only when the human has an approved plan file in forge's format (`## Task N` headings, each with a
+   Verify) and asks for it to be built. Use `--plan` instead of `--brief` (give one, not both):
+
+   ```bash
+   hermes muster launch --cwd <clone> --branch feat/<name> --title "<title>" --plan <path to the plan file>
+   ```
+
+   Each task gets a walled coder, muster's check and commit, a walled reviewer and up to three fix rounds. A stuck
+   step asks the human once with Retry, Skip and Stop, and a typed reply is a retry with that note. Skipping a task
+   leaves the pull request a draft. At the end the branch is reviewed and the card completes like any build, with a
+   coder session left open so a send-back still works.
 3. Exit 0 prints the run as JSON; tell the human the `card` id and the pane. Exit 1 prints why on stderr.
    If it names a failed step, the card is blocked; tell the human the step and the details (a failed
    subscribe pings no one, so your message is their only notice). The retry is theirs:

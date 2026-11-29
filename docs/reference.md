@@ -21,7 +21,7 @@ You run few of these by hand. Cron runs `tick`, `cleanup` and `flush`; your Herm
 | Command | Run by | What it does |
 |---|---|---|
 | `hermes muster tick [--dry-run]` | cron, every minute | Starts newly approved issues. `--dry-run` checks the setup and launches nothing. |
-| `hermes muster launch --cwd <dir> --branch <type>/<name> --title "<title>" --brief <file> [--base <branch>] [--model <model>] [--role coder|debugger] [--verify "<command>"]` | Hermes agent | Starts an [ad-hoc run](#ad-hoc-runs). |
+| `hermes muster launch --cwd <dir> --branch <type>/<name> --title "<title>" --brief <file> [--base <branch>] [--model <model>] [--role coder|debugger] [--verify "<command>"] [--plan <file>]` | Hermes agent | Starts an [ad-hoc run](#ad-hoc-runs). `--brief` and `--plan` are alternatives: give one. |
 | `hermes muster open --cwd <dir> --label "<label>"` | Hermes agent | Opens an [analysis workspace](#analysis-workspaces). |
 | `hermes muster recover <card> [--resend] [--adopt]` | you | Retries a failed launch. See [recovery](#recovery). |
 | `hermes muster cleanup [--dry-run]` | cron, every 5 minutes | Removes finished workspaces. `--dry-run` reports what it would do. |
@@ -103,6 +103,11 @@ Claude Code runs before each Bash command. Claude itself is still found on the p
 `claude` that the repo's dependencies install cannot replace it. Claude's sign-in is read
 from the macOS Keychain, so none of it has to be exported.
 
+`--role reviewer` is not a launch flag; only a pipeline run starts one. It has the debugger's wall (reads the
+worktree and git, writes only its `scratch` and cache folders, no network, no Edit tool) plus loopback: it can
+reach every port this machine serves on loopback, also a server running outside the wall. Its model is
+`reviewer_model` (default `sonnet`, per repo, see [setup](setup.md#roles)).
+
 What the wall does not cover:
 
 - A role can read the disk outside your home folder and muster's own folders. Anything a coder can read can end up
@@ -120,6 +125,25 @@ What the wall does not cover:
 - Removing a finished run's worktree (cleanup) runs git in it with no extra guard: it relies on the wall having
   kept the worktree's `.git` file intact.
 - Issue runs (the label) have no roles yet.
+
+#### Pipeline runs
+
+`--plan <file>` takes a plan in forge's format: each `## Task N` has a Model and a Verify command, and a task with
+no Verify is refused before any card exists. Muster, not an agent, runs the loop (`muster/pipeline.py`). Per task:
+a walled coder, muster's check and commit (the first push opens a draft pull request whose body is a checklist), a
+walled reviewer and up to three fix rounds. Then reviewers read the whole branch, one lens each (from
+`docs/review-lenses.md` when the repo has one), with one fix round for p1 findings. Findings are posted as pull
+request comments. At the end muster marks the pull request ready and the card completes like any build; a coder
+session stays open so a send-back still works.
+
+A stuck step (three rounds used, a `BLOCKED.md`, a failure a retry will not fix) opens one request to you with
+**Retry**, **Skip** and **Stop the pipeline**. Typed text is a retry with that text as a note in the next brief.
+Skip leaves the pull request a draft and blocks the card with what was skipped. Answer it where you answer any
+question (chat, or `muster decisions`).
+
+A pipeline run keeps these in `<data dir>/runs/<card>/`: `pipeline.json` (the task list, the current step, the
+sessions and the open request), `plan.md` (the plan as given), `settings-<n>.json` (the Claude Code settings of
+session `n`) and `scratch/findings*.json` (what each reviewer wrote).
 
 ### Analysis workspaces
 

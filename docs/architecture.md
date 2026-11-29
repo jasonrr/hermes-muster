@@ -26,6 +26,18 @@ This page shows how a piece of work moves through muster's code. The [README](..
 Muster's git on a role worktree names the git directory recorded at launch (`publish.git_of`), never the one the
 worktree's `.git` file points to.
 
+### A pipeline run
+
+`launch --plan` makes an ad-hoc role run (`"pipeline": true`) whose controller is `muster/pipeline.py`. The
+`flush` advances it once a minute; no agent holds the loop. State is `pipeline.json` in the run's folder, saved
+before every side effect, so a crash repeats an action rather than skipping one. The steps are `coder`, `review`,
+`branch-review`, `branch-fix`, `branch-rereview` and `conclude`, then `finished` (or `stopped`). Each step
+starts fresh role sessions in new tabs of the run's workspace. The check and the commit are the role run's own
+(`sandbox.run`, `publish.publish`). When a step cannot go on, `pipeline.py` opens a request of kind `question`
+through `muster.decisions` (Retry, Skip, Stop the pipeline); the gateway or `muster decisions list` shows it, and
+the controller reads the answer on a later flush. A reviewer runs with loopback allowed: it can reach every
+service this machine serves on loopback.
+
 ## Three processes
 
 | Process | What starts it | Entry | Main modules |

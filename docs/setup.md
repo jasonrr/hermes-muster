@@ -247,6 +247,7 @@ and Anthropic's sandbox runtime, pinned:
   network, so what it needs must be installed here. Whatever is untracked when it finishes (a `.venv`,
   `node_modules`) is never published.
 - `role_prepare_domains` (default `pypi.org`, `files.pythonhosted.org`, `registry.npmjs.org`).
+- Pipelines (`muster launch --plan`) need the same `srt` setup, `sandbox_reads` and `role_prepare` as roles.
 - `reviewer_model`: `owner/name=model` entries. The model the reviewer role (pipeline runs only) uses for that repo;
   default `sonnet`.
 
