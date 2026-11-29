@@ -67,3 +67,17 @@ Files: tests/test_roles_live.py.
 Files: docs/reference.md (Roles, "What the wall does not cover"), docs/setup.md#roles, docs/learnings.md.
 - Remove the "variables your terminal exports" limit for role panes; say what a role pane's environment holds.
 - Verify: `rg -n "terminal exports" docs` shows nothing about role panes.
+
+## Plan attack (fresh sub-agent) and what changed
+
+- herdr `pane run` semantics unknown → probed live before coding (herdr 0.9.5): it types the line into the pane's shell
+  and returns; the foreground becomes `/bin/zsh -f` in under a second, and `herdr agent start` detects Claude there.
+  The start waits for that foreground (SHELL_WAIT) before `agent start`.
+- hc and Orca detection without host variables → probed live: hc shows the agent under `env -i` with no extra
+  variable; the Orca live launch delivered its brief with none either. So no per-host KEEP list was built (cut: nothing
+  needs it).
+- `clean=bool(tools)` would miss an empty tool list → `clean=rec.get("tools") is not None`, matching launch_args.
+- fake_herdr rejects unknown verbs → it models `pane run` and `pane process-info`.
+- Empty TERM/LANG when unset, fish's PATH quoting, an old role Claude adopted across an upgrade: parked (see PR).
+- A clean start on a pane whose Claude is already booting, or one herdr cannot describe (per-task review) → nothing
+  typed into Claude, and a refusal when the foreground is unknown.
