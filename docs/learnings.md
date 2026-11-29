@@ -273,3 +273,10 @@
 - An expected-failure list made the suite green and hid two tests failing for a real reason (a changed private Hermes shape) → triage such a list by cause before adding to it (issue 103).
 - A human's Skip was recorded only by the action it led to → a crash or a failed publish between the two un-did the answer; save the answer as state the step reads, then act.
 - A wall that allows a folder allows every file in it → the role's wall is not the commit's filter; muster checks the staged paths against what the step may produce before it commits.
+
+## stuck-runs-visible (issues 95 and 96, 2026-11-29)
+
+- A check that reads the host each flush opened its card the moment the host said "blocked" → it pre-empted the agent's own hook, whose questions and buttons were then lost; a second signal for the same event waits one flush for the first.
+- "Not blocked" was computed as the absence of "blocked" → a vanished pane read as recovered and archived the only card; act only on a positive reading.
+- A list that hides a slot and an answer that counts slots derived "which slots" separately → the human's choice was dropped as a duplicate while the command reported success; one function gives the slots to both.
+
