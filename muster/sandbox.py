@@ -11,6 +11,9 @@ from pathlib import Path
 
 from . import config, core
 
+# The worktree's own tool folders (role_prepare installs them there), first on PATH for the verify command here and
+# for the role pane's Claude (hosts.clean_env): a command finds the same program in both.
+TOOLS = (".venv/bin", "node_modules/.bin")
 SYSTEM = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 
 
@@ -40,7 +43,7 @@ def env(directory, cwd):
     for sub in ("home", "tmp"):
         (cache / sub).mkdir(parents=True, exist_ok=True)
     tools = [str(Path(found).parent) for found in (srt(), shutil.which("node")) if found]
-    path = ":".join(dict.fromkeys([f"{cwd}/.venv/bin", f"{cwd}/node_modules/.bin", *tools, *SYSTEM]))
+    path = ":".join(dict.fromkeys([*(f"{cwd}/{tool}" for tool in TOOLS), *tools, *SYSTEM]))
     return {"PATH": path, "HOME": str(cache / "home"), "XDG_CACHE_HOME": str(cache),
             "npm_config_cache": str(cache / "npm"), "TMPDIR": str(cache / "tmp"), "LANG": "en_US.UTF-8",
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GH_TOKEN": "", "GITHUB_TOKEN": ""}

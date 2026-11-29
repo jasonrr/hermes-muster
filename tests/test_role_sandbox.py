@@ -40,6 +40,10 @@ def test_env_is_built_from_nothing(tmp_path, monkeypatch):
     assert "secret" not in json.dumps(got)
 
 
+def test_the_worktrees_tools_are_the_ones_a_role_pane_has_first():
+    assert sandbox.TOOLS == (".venv/bin", "node_modules/.bin")
+
+
 def test_path_finds_the_worktrees_tools_then_the_runtime_then_the_system(tmp_path):
     assert sandbox.env(tmp_path, "/wt")["PATH"] == ("/wt/.venv/bin:/wt/node_modules/.bin:/n/bin:/opt/homebrew/bin:"
                                                     "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")

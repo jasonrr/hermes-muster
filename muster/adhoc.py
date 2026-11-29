@@ -34,6 +34,7 @@ import contextlib
 import fcntl
 import json
 import re
+import shlex
 import shutil
 import sys
 import time
@@ -202,12 +203,14 @@ def footer(run):
 
 
 def role_env(card):
-    """A role pane's env pairs: no gh login at all (muster publishes), git blind to the unreadable home, caches in
-    the run's own folder."""
+    """A role pane's env pairs: no gh login at all (muster publishes), git blind to the unreadable home (its config
+    and its ignore file, $XDG_CONFIG_HOME/git/ignore), caches in the run's own folder, and env.sh (role_prepare)
+    sourced by Claude Code before each Bash command."""
     cache = runs.run_dir(card) / "cache"
     pairs = [p for p in launcher.pane_env() if not p.startswith(("GH_CONFIG_DIR=", "GH_TOKEN=", "GITHUB_TOKEN="))]
     return [*pairs, "GH_TOKEN=", "GITHUB_TOKEN=", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
-            f"XDG_CACHE_HOME={cache}", f"npm_config_cache={cache / 'npm'}"]
+            f"XDG_CACHE_HOME={cache}", f"XDG_CONFIG_HOME={cache / 'config'}", f"npm_config_cache={cache / 'npm'}",
+            f"CLAUDE_ENV_FILE={runs.run_dir(card) / 'env.sh'}"]
 
 
 def role_prepare(run, path, git_dir):
@@ -226,6 +229,11 @@ def role_prepare(run, path, git_dir):
     contract = roles.resolve(run)
     for name in ("cache", "scratch"):
         (directory / name).mkdir(parents=True, exist_ok=True)
+    # The role's shell commands find the worktree's tools first, as the verify command does (sandbox.env). Through
+    # Claude Code's CLAUDE_ENV_FILE, not the pane's PATH: that would let a repo's node_modules/.bin/claude replace
+    # Claude itself, outside the wall. Muster's folder: the role cannot change it.
+    tools = ":".join(f"{path}/{tool}" for tool in sandbox.TOOLS)
+    (directory / "env.sh").write_text(f'export PATH={shlex.quote(tools)}:"$PATH"\n')
     if not (directory / "prepared").exists():
         command = roles.prepare_command(run["repo"]) or ""
         if command:

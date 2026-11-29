@@ -94,8 +94,13 @@ The agent wrote `repro.sh`: read it before you run it.
 A role pane's Claude starts with nothing inherited from your terminal: no variable your shell or its rc files export
 reaches it or its commands. Its environment is `PATH`, `HOME`, `TERM` and `LANG` from the pane's shell, muster's
 own (`MUSTER_HOME` or `HERMES_HOME`, `MUSTER_PANE`), empty `GH_TOKEN` and `GITHUB_TOKEN`, git pointed away from
-your config (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`) and caches in the run's own folder
-(`XDG_CACHE_HOME`, `npm_config_cache`), plus what Claude Code and its sandbox set themselves. Claude's sign-in is read
+your config (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), and caches and config in the run's own folder
+(`XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `npm_config_cache`), plus what Claude Code and its sandbox set themselves.
+Every shell command the agent runs has the worktree's `.venv/bin` and `node_modules/.bin` first on `PATH`, in the
+order the verify command has them, so a command finds the same program in the pane and in muster's check. Muster
+writes that `export` to `<data dir>/runs/<card>/env.sh` and passes it as Claude Code's `CLAUDE_ENV_FILE`, which
+Claude Code runs before each Bash command. Claude itself is still found on the pane shell's `PATH`, so a
+`claude` that the repo's dependencies install cannot replace it. Claude's sign-in is read
 from the macOS Keychain, so none of it has to be exported.
 
 What the wall does not cover:

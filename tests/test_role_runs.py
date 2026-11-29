@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -92,11 +93,27 @@ def test_a_role_pane_starts_with_the_roles_tools_and_no_gh_login(board, clone, s
     assert not [pair for pair in env if pair.startswith("GH_CONFIG_DIR=")]
     assert {"GH_TOKEN=", "GITHUB_TOKEN=", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"} <= set(env)
     assert f"XDG_CACHE_HOME={runs.run_dir(run['card']) / 'cache'}" in env
+    # git reads $XDG_CONFIG_HOME/git/ignore: there, not in the home folder the role cannot read.
+    assert f"XDG_CONFIG_HOME={runs.run_dir(run['card']) / 'cache' / 'config'}" in env
     # Claude starts in a shell built from nothing, before herdr types it (hosts.herdr.start_agent).
     order = [c[:3] for c in board["calls"] if c[:3] in (["herdr", "pane", "run"], ["herdr", "agent", "start"])]
     assert order == [["herdr", "pane", "run"], ["herdr", "agent", "start"]]
     shell = next(c for c in board["calls"] if c[:3] == ["herdr", "pane", "run"])[-1]
     assert shell == f"exec {hosts.clean_env(env)} /bin/zsh -f"
+
+
+def test_a_roles_shell_commands_find_the_worktrees_tools_first_as_the_verify_command_does(board, clone, srt):
+    """Claude Code sources CLAUDE_ENV_FILE before each Bash command: PATH starts as sandbox.env's does. Claude
+    itself is found on the shell's PATH, so a repo's node_modules/.bin/claude cannot replace it."""
+    run = launch(clone)
+    env = dict(pair.split("=", 1) for pair in run["launch"]["env"])
+    script = runs.run_dir(run["card"]) / "env.sh"
+    assert env["CLAUDE_ENV_FILE"] == str(script)
+    got = subprocess.run(["/bin/bash", "-c", f'. "$0" && echo "$PATH"', str(script)],
+                         env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, check=True).stdout.strip()
+    tree = run["worktree"]
+    assert got == f"{tree}/.venv/bin:{tree}/node_modules/.bin:/usr/bin:/bin"
+    assert sandbox.env(runs.run_dir(run["card"]), tree)["PATH"].startswith(f"{tree}/.venv/bin:{tree}/node_modules/.bin:")
 
 
 def test_a_role_brief_ends_with_the_roles_own_footer(board, clone, srt):

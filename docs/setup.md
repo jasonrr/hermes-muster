@@ -249,8 +249,16 @@ and Anthropic's sandbox runtime, pinned:
 - `role_prepare_domains` (default `pypi.org`, `files.pythonhosted.org`, `registry.npmjs.org`).
 
 A role pane's Claude starts with a clean environment too, on every host: `PATH`, `HOME`, `TERM` and `LANG` come
-from the pane's shell and nothing else is inherited (the full list is in the reference, under Roles). A tool the
-agent needs must be on that `PATH`; a setting it needs from an exported variable is not there.
+from the pane's shell and nothing else is inherited (the full list is in the reference, under Roles). Its shell
+commands get the worktree's `.venv/bin` and `node_modules/.bin` in front of that `PATH`, as the verify command
+has them. A tool the agent needs must be on that `PATH`; a setting it needs from an exported variable is not there.
+
+Turn off Claude Code's LSP plugin recommendations once. The next time the "LSP plugin recommendation" dialog opens
+in any session, answer "Disable all LSP recommendations". That sets `"lspRecommendationDisabled": true` in
+`~/.claude.json`, which you can also add by hand while no Claude is running
+([Claude Code docs](https://code.claude.com/docs/en/plugins/code-intelligence)). Otherwise the dialog can open in
+a role pane once it reads a `.py` file. A role cannot answer it, and a plugin would run outside the wall. Claude
+Code has no setting that limits this to role panes, so it turns recommendations off in your own sessions too.
 
 The verify command and `role_prepare` run with a clean environment: `HOME` is a folder inside the run, and `PATH`
 is the worktree's `.venv/bin` and `node_modules/.bin`, the folders holding `srt` and `node`, then
