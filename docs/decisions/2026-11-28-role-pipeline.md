@@ -106,3 +106,25 @@ Still open:
 - T4 commit 6a94ccb — deviation: review found herdr-core left a finished terminal; close_tab there now always runs end_step (follow-up commit) — parked: none
 - T5 commit 0327d41 — deviation: a shared `view` helper added — parked: none
 - T6 commit bd94474 — deviation: the plan's Verify named tests/test_bridge.py, whose SIGTERM tests hang; dropped from the command; reviewed by the controller (two one-line conditions) — parked: none
+- T7 commit 0296a2a — deviation: `recover` on a pipeline run ignores `--resend` and `--adopt`; `advance` reloads run.json under the lock (review) — parked: none
+- T8 commit a3e4205 — deviation: review found four crash-replay gaps (page not retried, an answered request adopted later, a stop cut by the card gate, `at` saved before `step`); fixed in T9's commit — parked: none
+- T9 commit 09bafb7 — deviation: a Retry after the round limit was hit from the review step starts a coder, not the reviewer (a plan gap); the T8 fixes landed here — parked: none
+- T10 commit b3ac13d — deviation: README unchanged (it never mentions roles); written before T9 landed, checked by the controller — parked: none
+
+## First real run (2026-11-28)
+
+A two-task plan (a `slugify` function, then its command line) on a throwaway repo, standalone muster, herdr-core:
+jasonrr/muster-pipeline-scratch pull request 1. It ran end to end in 13 minutes, of which about 4 were two stops
+waiting for an answer: 11 sessions (5 coder, 3 task reviewer, 2 branch reviewer, 1 standby), each 10 to 40 seconds of
+agent time; every step then waits for the next one-minute flush. Token cost at list prices was about 1 US dollar in
+all: about 0.04 to 0.08 per haiku session and 0.09 to 0.18 per sonnet session, so about 0.25 for a task that passes
+first time (one coder, one reviewer) plus about 0.30 for the branch review and hand-back.
+
+What it showed:
+
+- The reviewer caught a real defect the check could not: the coder's own test run left a `.pyc` that was committed.
+- The fix-round coder wrote `BLOCKED.md` (it believed it needed `git rm`); the request reached the human, and a
+  typed note retried the step with it. The coder prompt now says a deleted file is a change muster commits.
+- `publish.stage` failed once the repo ignored a path muster had listed to leave out; fixed with a real-repo test.
+- A repo Claude Code has never opened shows its trust dialog at the first session; the launch stops as setup
+  trouble, and `recover` resumes it once the dialog is answered in the pane.
