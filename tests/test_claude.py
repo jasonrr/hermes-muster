@@ -113,6 +113,12 @@ def test_a_role_without_edit_gets_no_edit_rule_and_edit_is_denied():
                                    "Edit(//wt)", "Edit(//wt/**)"]
 
 
+def test_a_planner_may_edit_only_the_plans_folder():
+    planner = {**CODER, "writes": ["/wt/docs/plans", "/s"]}
+    allow = claude.role_settings(["h"], planner)["permissions"]["allow"]
+    assert "Edit(//wt/docs/plans/**)" in allow and "Edit(//wt/**)" not in allow
+
+
 def test_the_edit_tool_is_denied_on_what_the_contract_locks():
     # The sandbox's denyWrite covers shell commands only; Edit and Write follow permission rules, and deny wins.
     assert claude.role_settings(["h"], CODER)["permissions"]["deny"] == [

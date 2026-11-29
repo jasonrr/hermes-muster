@@ -54,6 +54,19 @@ ROLES = {
         "done": "findings",  # checked by pipeline.py, never by adhoc.finish
         "prompt": "role-reviewer",
     },
+    "planner": {
+        # Reads the tree, writes the plan and nothing else (docs/decisions/2026-11-28-role-pipeline.md, point 7).
+        "tools": ["Bash", "Read", "Edit", "Write", "Glob", "Grep"],
+        "reads": ["{worktree}", "{git}", "{cache}", "{scratch}"],
+        "writes": ["{worktree}/docs/plans", "{scratch}", "{cache}"],
+        "locked": ["{worktree}/.git"],
+        "network": [],
+        "loopback": False,
+        "outputs": [],
+        "blocked": "{scratch}/BLOCKED.md",
+        "done": "plan",  # checked by pipeline.py (the plan parses), never by adhoc.finish
+        "prompt": "role-planner",
+    },
 }
 
 

@@ -148,6 +148,17 @@ def test_a_debugger_cannot_change_the_worktree_but_can_write_its_report(world):
     assert git("status", "--porcelain", cwd=world["tree"]) == ""
 
 
+def test_the_planner_writes_the_plan_and_nothing_else(world):
+    run = run_of(world, "planner")
+    (world["tree"] / "docs").mkdir()  # muster makes docs/plans before the planner starts; the wall needs the folder
+    out = sandbox.run("mkdir -p docs/plans && echo x > docs/plans/p.md && echo PLAN; "
+                      "(echo x > app.py) 2>/dev/null && echo ESCAPED-CODE; "
+                      "(echo x > docs/other.md) 2>/dev/null && echo ESCAPED-DOCS; echo ALIVE", world["tree"],
+                      roles.resolve(run), runs.run_dir(run["card"]), "plan")
+    assert "ALIVE" in out and "PLAN" in out and "ESCAPED" not in out
+    assert git("status", "--porcelain", cwd=world["tree"]) == "?? docs/"
+
+
 def test_the_reviewer_reaches_loopback_and_nothing_else(world):
     run = run_of(world, "reviewer")
     out = sandbox.run(f"curl -sf -m 5 --noproxy '*' -o /dev/null http://127.0.0.1:{world['port']}/ && echo LOOPBACK; "

@@ -374,7 +374,7 @@ Every instruction Muster gives an agent or a model is a file in [`prompts/`](../
   `muster:escalation`, `muster:review-standard` and `muster:dispatch`. `design-review-cue.md` and
   `cleanup-warning-cue.md` route a card's wake to the right skill.
 - **Model:** `duplicate-classifier.md`.
-- **Roles:** `role-coder.md`, `role-debugger.md` or `role-reviewer.md` follows your brief in place of `ad-hoc-run.md`.
+- **Roles:** `role-coder.md`, `role-debugger.md`, `role-planner.md` or `role-reviewer.md` follows your brief in place of `ad-hoc-run.md`.
 
 `workflow_prompt_file` is the only override; change the others by editing their files.
 [`prompts/README.md`](../prompts/README.md) lists each file's consumer, placeholders and untrusted text.

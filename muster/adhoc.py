@@ -389,6 +389,8 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
         raise core.LaunchError("the title is empty")
     if role == "reviewer":
         raise core.LaunchError("--role reviewer runs only inside a pipeline (--plan)")
+    if role == "planner":
+        raise core.LaunchError("--role planner runs only inside a pipeline (--design)")
     if plan:
         plan_text = (clone / Path(plan).expanduser()).read_text()
         tasks = pipeline.parse(plan_text)  # a refused plan creates nothing

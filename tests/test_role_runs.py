@@ -39,7 +39,13 @@ def launch(clone, role="coder", verify="pytest -q", branch="fix/x"):
 
 
 def test_an_unknown_role_fails_before_any_card(board, clone, srt):
-    with pytest.raises(core.LaunchError, match="planner"):
+    with pytest.raises(core.LaunchError, match="tester"):
+        launch(clone, role="tester")
+    assert not calls(board, "create")
+
+
+def test_a_planner_runs_only_inside_a_pipeline(board, clone, srt):
+    with pytest.raises(core.LaunchError, match="--role planner runs only inside a pipeline"):
         launch(clone, role="planner")
     assert not calls(board, "create")
 
