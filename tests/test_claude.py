@@ -68,12 +68,6 @@ def test_detail():
     assert claude.detail({}) == ""
 
 
-def test_get_adapter():
-    assert claude.get_adapter("claude") is claude
-    with pytest.raises(config.ConfigError, match="codex"):
-        claude.get_adapter("codex")
-
-
 CODER = {"tools": ["Bash", "Read", "Edit", "Write", "Glob", "Grep"], "reads": ["/wt", "/clone/.git"],
          "writes": ["/wt"], "locked": ["/wt/.git"], "network": [], "hidden": ["/Users/me", "/data"]}
 DEBUGGER = {"tools": ["Bash", "Read", "Glob", "Grep"], "reads": ["/wt", "/s"], "writes": ["/s"],

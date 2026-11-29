@@ -16,7 +16,7 @@ DEFAULTS = {
     "clone_root": "~/Code",  # clone = clone_root/<name> when no =path given
     "board": "muster",  # hermes kanban board slug; give muster its own board (idempotency keys are per board)
     "operating_profile": "",  # "" → the profile Hermes resolves; else it must name that profile (core.operating_profile)
-    "agent_kind": "claude",  # v1: claude only
+    "agent_kind": "claude",  # claude, codex, pi or omp (KINDS); a run keeps the kind it was planned with
     "host": "herdr",  # terminal host for new runs: herdr, orca or herdr-core (muster.hosts)
     "agent_model": "opus",  # passed to the agent CLI
     "branch_prefix": "muster/",  # issue branch = f"{branch_prefix}{number}"
@@ -46,6 +46,7 @@ settings = dict(DEFAULTS)  # module-level; cli.main fills it; tests assign into 
 AUTO_LABEL = "automatic-approval"  # an auto_approvers entry's label when it names none
 AUTO_KEYS = {"login", "id", "label", "repos"}
 SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+KINDS = ("claude", "codex", "pi", "omp")  # one adapter module each, muster/<kind>.py (core.adapter)
 
 
 class ConfigError(Exception):
@@ -117,9 +118,8 @@ def require():
     missing += channels.get(settings["notify_platform"]).validate(settings)  # an unknown platform raises
     if missing:
         raise ConfigError(f"muster: set plugins.entries.muster.settings.{{{', '.join(missing)}}} in config.yaml")
-    from . import claude
-
-    claude.get_adapter(settings["agent_kind"])  # raises ConfigError: fail before any worktree or card exists
+    if settings["agent_kind"] not in KINDS:  # before any worktree or card exists
+        raise ConfigError(f"muster: agent_kind {settings['agent_kind']!r} is not one of {', '.join(KINDS)}")
     from . import hosts
 
     hosts.get(settings["host"])  # raises ConfigError: fail before any worktree or card exists

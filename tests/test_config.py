@@ -110,8 +110,15 @@ def test_setting_keys_avoid_hermes_reserved_roots():
 
 
 def test_require_rejects_an_unknown_agent_kind():
-    config.settings.update(approver_login="me", repos=["o/a"], approver_id=7, agent_kind="codex")
-    with pytest.raises(config.ConfigError, match="agent_kind"):
+    config.settings.update(approver_login="me", repos=["o/a"], approver_id=7, agent_kind="gemini")
+    with pytest.raises(config.ConfigError, match="agent_kind 'gemini'"):
+        config.require()
+
+
+@pytest.mark.parametrize("kind", config.KINDS)
+def test_require_accepts_every_agent_kind(kind):
+    config.settings.update(approver_login="me", repos=["o/a"], approver_id=7, agent_kind=kind, host="tmux")
+    with pytest.raises(config.ConfigError, match="host 'tmux'"):  # the next check fails: the kind passed
         config.require()
 
 

@@ -1,10 +1,10 @@
+import json
 import shlex
-import sys
 from pathlib import Path
 
-from . import config
-
 KIND = "claude"
+NAME = "Claude"
+DIALOG = True  # AskUserQuestion and permission dialogs, answered by bridge.py
 # Claude Code notification_type values that mean a dialog waits on a person. Not idle_prompt: Claude
 # sends it while background work runs and after the job is done (F11).
 ASK_NOTIFICATIONS = "permission_prompt|elicitation_dialog|elicitation_url_dialog|worker_permission_prompt"
@@ -78,6 +78,21 @@ def launch_args(model: str, settings_path: Path, tools: list[str] | None = None)
             "--setting-sources", "", "--strict-mcp-config", "--tools", ",".join(tools)]
 
 
+def write(hook_cmd: list[str], settings, contract: dict | None = None) -> None:
+    """The pane's settings file: muster's hooks, plus a role's wall when contract is given."""
+    chosen = role_settings(hook_cmd, contract) if contract is not None else hook_settings(hook_cmd)
+    Path(settings).write_text(json.dumps(chosen, indent=2))
+
+
+def command(model: str, hook_cmd: list[str], settings, tools: list[str] | None = None) -> list[str]:
+    """The whole command line. No model: opus, as before agent kinds. The hooks are in the settings file."""
+    return ["claude", *launch_args(model or "opus", settings, tools)]
+
+
+def env(hook_cmd: list[str]) -> list[str]:
+    return []  # the hooks travel in the settings file
+
+
 def is_ours(agent: dict, name: str, cwd: Path) -> bool:
     """The host's agent dict (herdr's shape) names this kind, this name, this cwd."""
     if agent.get("agent") != KIND or agent.get("name") != name:
@@ -119,7 +134,3 @@ def approval(payload: dict) -> bool:
     return any(q.get("header") == APPROVAL for q in ask(payload) or [])
 
 
-def get_adapter(kind: str):
-    if kind != KIND:
-        raise config.ConfigError(f"agent_kind {kind!r}: muster v1 supports claude only")
-    return sys.modules[__name__]
