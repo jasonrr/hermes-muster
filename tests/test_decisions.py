@@ -1633,3 +1633,13 @@ def test_an_interrupted_typed_verdict_is_finished_by_recover_without_a_second_se
     decisions.recover(decisions.load(rid))
     decisions.recover(decisions.load(rid))
     assert state(rid)[0] == "done" and world.prompts == ["Approve: the human approved Proposal v2 abc."]
+
+
+def test_a_verdict_the_hook_saw_is_delivered_even_when_a_newer_version_came_before_recover(world, monkeypatch):
+    reply = "Revise: the human asked for changes to Proposal v2 abc."
+    rid = typed_design(world, {"action": "send-back"})
+    decisions.transition(rid, ("answered",), "executing", intent={"reply": reply, "action": "revise", "typed": True})
+    launcher.prompt_seen(world.evidence, {"prompt": reply, "session_id": "s"})  # typed and seen; muster died here
+    monkeypatch.setattr(events, "versions", lambda ledger: [1, 2, 3])  # the builder then proposed v3
+    decisions.recover(decisions.load(rid))
+    assert state(rid)[0] == "done" and world.prompts == []

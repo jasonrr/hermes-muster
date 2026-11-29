@@ -750,11 +750,14 @@ def _type_design(req):
     the reply is typed into its pane as its next prompt (type_prompt, as a send-back), and that prompt's hook closes
     the wait card the notification opened. A busy or gone agent is not the end: as _retry, an open copy of the request
     is offered once, so the human taps again; a reply the hook already saw is never typed again."""
-    if _stale(req):
-        return
     run = run_of(req["ledger"])
     if not run.get("evidence_dir"):
         fail(req["id"], f"This run predates delivery evidence; answer in the pane. {words(req)[1]}")
+        return
+    if launcher.seen(run["evidence_dir"], hashlib.sha256(req["intent"]["reply"].encode()).hexdigest()):
+        _design_done(req)  # already delivered: a newer version since does not undo it
+        return
+    if _stale(req):
         return
     why = type_prompt(req["id"], run, req["intent"]["reply"])
     if not why:

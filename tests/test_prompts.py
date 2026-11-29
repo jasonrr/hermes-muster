@@ -152,4 +152,5 @@ def test_a_kind_without_an_ask_dialog_asks_by_hook_notification(kind):
         assert f"`{hook} notification < /tmp/muster-question.txt`" in text and f"`{hook} propose <file>`" in text
         assert '{"message"' not in text  # plain text in a file, no JSON
         assert "AskUserQuestion" not in text
+        assert "never use a built-in question or input-request tool" in text and "not watching this pane" in text
     assert "AskUserQuestion" in intake.brief("o/r", 1, False)  # claude, the default, is unchanged
