@@ -66,8 +66,8 @@ Your Hermes agent's `muster:dispatch` skill writes your request to a brief file 
 - **Branch:** must match `(feat|fix|chore|deps)/<name>`, with a name of lowercase letters, digits, `.`,
   `_` and `-`. Each branch can be used for one run only.
 - **Base:** `--base`, else the repository's `@base` in `repos`, else origin's default branch.
-- **Model:** `--model`, else `agent_model`.
-- **Agent:** `--agent`, else `agent_kind`. A role (`--role`, `--plan`, `--design`) on another kind than claude is refused before any card.
+- **Model:** `--model`, else `agent_model`; for a role or pipeline on a kind other than claude, `haiku`/`sonnet`/`opus` go through `model_tiers`.
+- **Agent:** `--agent`, else `agent_kind`. A role (`--role`, `--plan`, `--design`) on pi or omp is refused before any card.
 - **Output:** the run as JSON (exit 0), or the reason on stderr (exit 1). A failed step blocks the card;
   the retry is yours with `recover`.
 - **Brief:** your brief, then a footer naming the card, branch and base, the same "ask the human" and
@@ -86,7 +86,7 @@ verify command inside the same wall. If it passes, muster commits what was stage
 pull request; the card then completes as any run's. If it fails, nothing is published and nothing tells the agent:
 you are paged after ten idle minutes with the last line of the command's output.
 
-`--role debugger`: the agent cannot change the worktree and has no Edit tool; its Write tool reaches only its
+`--role debugger`: the agent cannot change the worktree and has no Edit tool (on Claude Code; on Codex the profile alone walls file edits); its Write tool reaches only its
 `scratch` and cache folders. It is finished when
 `root-cause.md` and `repro.sh` exist in the run's `scratch` folder (`<data dir>/runs/<card>/scratch`); the card
 completes with the report's path. No pull request is made. Its worktree and branch stay until you remove them.
@@ -102,7 +102,7 @@ order the verify command has them, so a command finds the same program in the pa
 writes that `export` to `<data dir>/runs/<card>/env.sh` and passes it as Claude Code's `CLAUDE_ENV_FILE`, which
 Claude Code runs before each Bash command. Claude itself is still found on the pane shell's `PATH`, so a
 `claude` that the repo's dependencies install cannot replace it. Claude's sign-in is read
-from the macOS Keychain, so none of it has to be exported.
+from the macOS Keychain, so none of it has to be exported. A Codex role pane also gets `TMPDIR` (the run's `cache/tmp`) and `CODEX_HOME`. `CLAUDE_ENV_FILE` is Claude Code's alone: a Codex role is told to run the worktree's tools by path.
 
 `--role reviewer` is not a launch flag; only a pipeline run starts one. It has the debugger's wall (reads the
 worktree and git, writes only its `scratch` and cache folders, no network, no Edit tool) plus loopback: it can

@@ -118,7 +118,7 @@ or malformed.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `agent_kind` | `claude` | The coding agent for new runs: `claude`, `codex`, `pi` or `omp`. A run keeps the kind it started with; `muster launch --agent <kind>` picks another for one run. Roles (`--role`, `--plan`, `--design`) run on `claude` only for now. |
+| `agent_kind` | `claude` | The coding agent for new runs: `claude`, `codex`, `pi` or `omp`. A run keeps the kind it started with; `muster launch --agent <kind>` picks another for one run. Roles (`--role`, `--plan`, `--design`) run on `claude` and `codex`; `pi` and `omp` roles are refused for now. |
 | `host` | `herdr` | Terminal host for new runs: `herdr` (the herdr TUI), `orca` or `herdr-core`. A run keeps the host it started on, so changing this never moves a running job. |
 | `agent_model` | empty | The model passed to the `agent_kind` agent's CLI (`--model`; Codex `-m`). Empty: that agent's own default (Claude Code: `opus`). A run on another kind (`--agent`) gets `--model` if given, else its own default. |
 | `board` | `muster` | The Hermes kanban board. Give Muster its own board, and create it before the first tick. |
@@ -136,6 +136,15 @@ or malformed.
 - **Hooks.** Because of `--dangerously-bypass-hook-trust`, hooks checked into the repository (`.codex/` in the worktree) also run without Codex asking you to trust them. Muster's `-c` hooks replace your own Codex hooks for UserPromptSubmit, PostToolUse and Stop for that run; your hooks for other events still run.
 - **Your setup.** Your own config, extensions and login load, as Claude Code's do.
 - **Unconfined.** A plain run on these kinds is unconfined (Codex's own sandbox would stop a commit and a push). Your review of the pull request is the control.
+- **Codex roles.**
+  - The wall is Codex's own permission profile, compiled from the role's contract (`muster/roles.py`) and given on the command line (`-c default_permissions="muster" -c permissions.muster={...} -c approval_policy="never"`). Denied: your home, muster's folders and your Codex home. The role's reads are re-opened; its writes and its run's cache are writable; locked paths are read-only. Each path is ruled as given and by its real path. Network: off, or only the contract's domains through Codex's proxy, with loopback only for the reviewer. Never `--sandbox`, `--profile` or the bypass.
+  - It runs on your real `CODEX_HOME` (your login and `config.toml`), and muster passes that path to the pane as `CODEX_HOME`. `TMPDIR` is the run's `cache/tmp`. Nothing else of your environment reaches it (the clean pane, as for Claude roles).
+  - Turned off for a role: plugins (and their hooks), apps (connectors), computer use, browser use, the in-app browser, web search, and every MCP server in your Codex `config.toml`, in one `-c mcp_servers={...}` flag. A config that does not parse refuses the role. Image generation and `view_image` stay.
+  - Your own Codex hooks still run in a role, outside the wall: they are your own programs, and Codex cannot turn them off without turning off muster's.
+  - A repository with a `.codex` entry at its root, on the base branch or in the checkout, refuses a Codex role, because a trusted folder's `.codex/config.toml` can widen the wall. Run such a role with `--agent claude`. A walled alternative is tracked in https://github.com/jasonrr/hermes-muster/issues/119.
+  - There is no per-tool list (Codex has none): the role's tool list is ignored, and the profile is the wall.
+  - Your shell does not put the worktree's `.venv/bin` and `node_modules/.bin` first on `PATH`, so the brief tells the agent to run them by path.
+  - The verify command and `role_prepare` still run in `srt`, so a Codex role needs the same `srt` setup as a Claude one.
 - **Questions.** Codex has a question UI of its own that muster cannot see or answer, so a Codex, pi or omp agent asks by running `hook notification` with the question as a here-document. The question shows as a waiting card, and the answer is typed into the pane, by you or by your Hermes agent when you ask it to send it. A design approval or revision from the channel is typed into the pane by muster; if the agent is busy, the card says so and offers the same choice again.
 - **Session end.** Codex reports no session end muster can tell from `/new` or `/clear`, so muster registers none: a Codex run whose pane no longer runs Codex is ended by the next flush.
 - **No permission bridge** for these kinds.
@@ -262,6 +271,7 @@ and Anthropic's sandbox runtime, pinned:
 - Pipelines (`muster launch --plan`) need the same `srt` setup, `sandbox_reads` and `role_prepare` as roles.
 - `reviewer_model`: `owner/name=model` entries. The model the reviewer role (pipeline runs only) uses for that repo;
   default `sonnet`.
+- `model_tiers`: `tier=model` entries (`sonnet=gpt-6.2-sol`). Plans, the pipeline and `reviewer_model`'s default say `haiku`, `sonnet`, `opus`. For a role or pipeline on another kind each is replaced by its entry here, and a launch that would need a missing one is refused before any card. A design run needs all three. A name that is not a tier passes as written. Ignored for `claude`; plain runs never use it.
 
 A role pane's Claude starts with a clean environment too, on every host: `PATH`, `HOME`, `TERM` and `LANG` come
 from the pane's shell and nothing else is inherited (the full list is in the reference, under Roles). Its shell
@@ -281,6 +291,7 @@ is the worktree's `.venv/bin` and `node_modules/.bin`, the folders holding `srt`
 
 After changing Claude Code, the runtime or `muster/roles.py`, run the attack test:
 `ROLES_LIVE=1 python -m pytest tests/test_roles_live.py`.
+After changing Codex or `muster/codex.py`, run `KINDS_LIVE=1 python -m pytest tests/test_kinds_live.py -k walled`.
 
 ## Standalone
 
