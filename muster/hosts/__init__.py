@@ -19,8 +19,9 @@ shapes and fills only the fields it really has. A record made before this seam n
   "completion_seq", "pane_id", "workspace_id"} | None`: target is a pane or an agent name. None only when there is
   none; raises core.CommandError when the host cannot tell (try again later). agent_status is idle, working,
   blocked or done; anything else is neither ready nor delivered.
-- `start_agent(name, kind, pane, args, env)`: start kind in the pane with args, returning once it is ready or shows
-  a dialog; raises core.CommandError otherwise (the caller then reads `agent(pane)` itself).
+- `start_agent(name, kind, pane, args, env, clean=False)`: start kind in the pane with args, returning once it is
+  ready or shows a dialog; raises core.CommandError otherwise (the caller then reads `agent(pane)` itself). clean (a
+  role run): kind starts with nothing inherited from the pane's shell but `clean_env`'s names, then env's pairs.
 - `prompt(pane, text) -> agent_status`: send one prompt; raises Blocked when refused before anything was sent,
   core.CommandError when delivery is unproven.
 - `quiet(workspace) -> list`: each pane's evidence, JSON-serialisable; raises NotReady when one is busy or unknown.
@@ -33,6 +34,7 @@ shapes and fills only the fields it really has. A record made before this seam n
 
 import importlib
 import re
+import shlex
 
 from .. import config, core
 from ..config import ConfigError
@@ -48,6 +50,10 @@ QUIET = SHELLS | {"herdr-reviewr", "herdr-file-view", "lazygit"}
 # Long-lived helpers an agent keeps under it while idle: MCP servers and language servers, named by
 # the program or its first argument (`tally mcp`, `pyright-langserver`, `node .../langserver.index.js`),
 # never by a path or word further along. An MCP server named otherwise keeps the workspace (safe side).
+# What a role pane's agent inherits from the pane's shell; everything else it gets is its own env pairs. PATH finds
+# the agent and the tools. HOME holds Claude Code's settings and is where it looks up its sign-in (the macOS
+# Keychain; no exported key is needed, checked 2026-11-28). TERM and LANG draw the screen.
+BASICS = ("PATH", "HOME", "TERM", "LANG")
 HELPER = re.compile(r"mcp|.+-mcp|mcp-.+|.*langserver.*|.+-language-server|.+-lsp", re.I)
 
 
@@ -57,6 +63,12 @@ class NotReady(Exception):
 
 class Blocked(core.CommandError):
     """The host refused a prompt before sending anything: the agent shows a dialog."""
+
+
+def clean_env(env):
+    """`env -i` with BASICS from the shell the line is typed into (`NAME="$NAME"`, which that shell expands), then
+    env's pairs: what follows starts with nothing else, so nothing the operator's shell exports needs scrubbing."""
+    return " ".join(["env -i", *(f'{name}="${name}"' for name in BASICS), *(shlex.quote(pair) for pair in env)])
 
 
 def get(name):

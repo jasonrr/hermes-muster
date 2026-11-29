@@ -22,6 +22,7 @@ from . import (
     SHELLS,
     Blocked,
     NotReady,
+    clean_env,
     git_worktrees,
     helper,
     herdr,
@@ -207,9 +208,9 @@ def agent(target):
     return shape(get(target))
 
 
-def start_agent(name, kind_, pane_id, args, env):
+def start_agent(name, kind_, pane_id, args, env, clean=False):
     """Type `env <env> <kind> <args>` into the pane's shell (the env is the agent's alone: it does not outlive it in
-    the visible shell), then wait until hc shows the agent ready or at a
+    the visible shell), or `env -i …` when clean (hosts.clean_env; hc still detects it, checked 2026-11-28), then wait until hc shows the agent ready or at a
     dialog (herdr's start contract). A pane already running the agent (a crash after typing, Claude still booting
     with no status yet) gets nothing typed and is waited on; a pane running anything else raises."""
     t = get(pane_id)
@@ -222,7 +223,9 @@ def start_agent(name, kind_, pane_id, args, env):
         raise core.CommandError(f"herdr-core: {pane_id} already runs {' '.join(running)[:80]}; nothing typed")
     if not running:
         line = " ".join(shlex.quote(a) for a in [kind_, *args])
-        if env:
+        if clean:
+            line = clean_env(env) + " " + line
+        elif env:
             line = "env " + " ".join(shlex.quote(pair) for pair in env) + " " + line
         send(pane_id, line)
     deadline = clock() + START_WAIT

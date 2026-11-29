@@ -6,12 +6,16 @@ why. Moved from launcher.py and cleanup.py unchanged when the host seam came in.
 
 import hashlib
 import json
+import time
 from pathlib import Path
 
 from .. import core
-from . import READY, Blocked, NotReady, QUIET, helper, processes, under
+from . import READY, Blocked, NotReady, QUIET, clean_env, helper, processes, under
 
 NAME = "herdr"
+CLEAN_SHELL = ["/bin/zsh", "-f"]  # a role pane's shell: built from nothing, and -f reads no rc file to export again
+SHELL_WAIT = 10  # s the clean shell may take to replace the tab's (under 1 s observed)
+clock, sleep = time.time, time.sleep  # tests replace both
 
 
 def result(*args):
@@ -71,8 +75,23 @@ def agent(target):
         raise
 
 
-def start_agent(name, kind, pane_id, args, env):
-    """env: unused (the tab already carries it). herdr returns once Claude is idle-ready."""
+def foreground(pane_id):
+    """The argv of the pane's foreground process, or None when there is not exactly one."""
+    found = result("pane", "process-info", "--pane", pane_id)["process_info"]["foreground_processes"]
+    return found[0]["argv"] if len(found) == 1 else None
+
+
+def start_agent(name, kind, pane_id, args, env, clean=False):
+    """env: unused (the tab already carries it). herdr returns once Claude is idle-ready. herdr types kind into the
+    pane's shell itself, so when clean that shell is first replaced by CLEAN_SHELL under `env -i` (hosts.clean_env),
+    and herdr still detects the agent there (checked 2026-11-28, herdr 0.9.5)."""
+    if clean:
+        core.run(["herdr", "pane", "run", pane_id, f"exec {clean_env(env)} {' '.join(CLEAN_SHELL)}"])
+        deadline = clock() + SHELL_WAIT
+        while foreground(pane_id) != CLEAN_SHELL:
+            if clock() >= deadline:
+                raise core.CommandError(f"herdr: the clean shell did not start in {pane_id} within {SHELL_WAIT} s")
+            sleep(0.5)
     core.run(["herdr", "agent", "start", name, "--kind", kind, "--pane", pane_id, "--timeout", "120000", "--", *args])
 
 

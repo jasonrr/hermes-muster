@@ -4,7 +4,8 @@ Every shape here was checked live on 2026-11-12 (docs/plans/2026-11-12-orca-host
 handles go stale when Orca restarts, and its rows come back orphaned (no title, no agent, recordedPaneKey = the old
 tab:leaf), so muster's pane is its own durable key, "orca:<worktree id>#<title>#<tab id>:<leaf id>", resolved on
 every call. An orphaned match is unknown, never gone. Orca's agent detection rides on its wrapper around `claude`
-in its shells, so Claude is typed into a shell, never exec'd with `env`.
+in its shells (a shim first on the shell's PATH), so Claude is typed into a shell; a role run's `env -i` line keeps
+that PATH (hosts.clean_env).
 """
 
 import hashlib
@@ -21,6 +22,7 @@ from . import (
     READY,
     Blocked,
     NotReady,
+    clean_env,
     git_worktrees,
     helper,
     processes,
@@ -218,15 +220,17 @@ def agent(target):
             "pane_id": pane_id, "workspace_id": workspace}
 
 
-def start_agent(name, kind, pane_id, args, env):
-    """Type `export <env>; <kind> <args>` into the pane's shell, then wait until Claude is ready or shows a dialog
-    (herdr's start contract)."""
+def start_agent(name, kind, pane_id, args, env, clean=False):
+    """Type `export <env>; <kind> <args>` into the pane's shell, or `env -i … <kind> <args>` when clean (hosts.clean_env),
+    then wait until Claude is ready or shows a dialog (herdr's start contract)."""
     # ponytail: a crash after typing and before the agent shows (up to START_WAIT) leaves recovery typing the line
     # again, into Claude this time; it then reads busy and a person recovers. Check the shell's children first if
     # that ever happens.
     row = live(pane_id)
     line = " ".join(shlex.quote(a) for a in [kind, *args])
-    if env:
+    if clean:
+        line = clean_env(env) + " " + line
+    elif env:
         line = "export " + " ".join(shlex.quote(pair) for pair in env) + "; " + line
     result("terminal", "send", "--terminal", row["handle"], "--text", line, "--enter")
     deadline = clock() + START_WAIT

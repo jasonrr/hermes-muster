@@ -32,6 +32,7 @@ class World:
         self.dirty, self.ahead, self.prs = {}, {}, []
         self.start, self.prompt = "ready", "working"
         self.submitted, self.on_submit, self.calls = [], None, []
+        self.clean_shells = set()  # panes whose shell a role run replaced
         self.crash = None    # a predicate on argv: raise KeyboardInterrupt instead of running it
         self.crash_after = None  # a predicate on argv: run it, then raise KeyboardInterrupt
         self.seq, self.ids = 10, 0
@@ -108,6 +109,13 @@ class World:
             return json.dumps({"result": {"panes": [
                 {"pane_id": p, "workspace_id": w, **({"agent": "claude"} if p in self.agents else {})}
                 for p, w in self.panes.items() if w == workspace]}})
+        if verb == ["pane", "run"]:  # only a role run's clean shell (hosts.herdr.start_agent)
+            self.clean_shells.add(argv[3])
+            return json.dumps({"result": {"type": "ok"}})
+        if verb == ["pane", "process-info"]:
+            pane = argv[argv.index("--pane") + 1]
+            argv0 = ["/bin/zsh", "-f"] if pane in self.clean_shells else ["-zsh"]
+            return json.dumps({"result": {"process_info": {"foreground_processes": [{"argv": argv0}]}}})
         if verb == ["tab", "create"]:
             workspace = argv[argv.index("--workspace") + 1]
             pane = f"{workspace}:{self.next_id('p')}"

@@ -9,6 +9,8 @@ import pytest
 import muster.adhoc as adhoc
 import muster.config as config
 import muster.core as core
+import muster.hosts as hosts
+import muster.hosts.herdr as herdr
 import muster.publish as publish
 import muster.roles as roles
 import muster.runs as runs
@@ -90,6 +92,11 @@ def test_a_role_pane_starts_with_the_roles_tools_and_no_gh_login(board, clone, s
     assert not [pair for pair in env if pair.startswith("GH_CONFIG_DIR=")]
     assert {"GH_TOKEN=", "GITHUB_TOKEN=", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"} <= set(env)
     assert f"XDG_CACHE_HOME={runs.run_dir(run['card']) / 'cache'}" in env
+    # Claude starts in a shell built from nothing, before herdr types it (hosts.herdr.start_agent).
+    order = [c[:3] for c in board["calls"] if c[:3] in (["herdr", "pane", "run"], ["herdr", "agent", "start"])]
+    assert order == [["herdr", "pane", "run"], ["herdr", "agent", "start"]]
+    shell = next(c for c in board["calls"] if c[:3] == ["herdr", "pane", "run"])[-1]
+    assert shell == f"exec {hosts.clean_env(env)} /bin/zsh -f"
 
 
 def test_a_role_brief_ends_with_the_roles_own_footer(board, clone, srt):
@@ -108,6 +115,7 @@ def test_a_launch_with_no_role_is_unchanged(board, clone, srt):
     start = next(c for c in board["calls"] if c[:3] == ["herdr", "agent", "start"])
     assert start[start.index("--permission-mode") + 1] == "auto" and "--tools" not in start
     assert not srt
+    assert not [c for c in board["calls"] if c[:3] == ["herdr", "pane", "run"]]  # the tab's own shell, as before
 
 
 @pytest.fixture
@@ -329,3 +337,15 @@ def test_a_symlinked_report_does_not_count(board, coder):
     (scratch / "root-cause.md").symlink_to(scratch / "real.md")
     (scratch / "repro.sh").write_text("true\n")
     assert adhoc.finish(run) == (None, "not written yet: root-cause.md")
+
+
+def test_a_clean_shell_that_never_starts_fails_the_start(monkeypatch):
+    ran = []
+    monkeypatch.setattr(core, "run", lambda argv: ran.append(argv) or json.dumps(
+        {"result": {"process_info": {"foreground_processes": [{"argv": ["-zsh"]}]}}}))
+    now = iter(range(0, 100, 5))
+    monkeypatch.setattr(herdr, "clock", lambda: next(now))
+    monkeypatch.setattr(herdr, "sleep", lambda s: None)
+    with pytest.raises(core.CommandError, match="clean shell did not start"):
+        herdr.start_agent("run-x", "claude", "w1:p1", [], ["A=1"], clean=True)
+    assert not [argv for argv in ran if argv[1:3] == ["agent", "start"]]

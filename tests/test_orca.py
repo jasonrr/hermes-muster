@@ -103,6 +103,13 @@ def test_open_tab_reuses_a_titled_shell_left_by_a_crash(world):
     assert len(creates) == 1
 
 
+def test_a_clean_start_types_env_minus_i_and_no_export(world):
+    world.boot = ["working"]
+    _, p = tab(world)
+    orca.start_agent("run-x", "claude", p, ["--model", "opus"], ["HERMES_HOME=/h", "GH_TOKEN="], clean=True)
+    assert world.typed == [f"{hosts.clean_env(['HERMES_HOME=/h', 'GH_TOKEN='])} claude --model opus"]
+
+
 def test_start_types_claude_with_its_env_and_waits_until_ready(world):
     world.boot = ["working"]
     _, p = tab(world)

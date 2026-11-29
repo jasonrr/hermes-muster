@@ -170,6 +170,13 @@ def test_start_agent_types_env_and_claude_then_returns_when_ready(w):
     assert w.typed == ["env A=1 claude --model opus"]
 
 
+def test_a_clean_start_types_env_minus_i_instead(w):
+    path = checkout(w)
+    herdr_core.open_tab(path, path, "run", [], "run-x")
+    herdr_core.start_agent("run-x", "claude", "run-x", ["--model", "opus"], ["A=1"], clean=True)
+    assert w.typed == [f"{hosts.clean_env(['A=1'])} claude --model opus"]
+
+
 def test_start_agent_returns_at_a_trust_dialog(w):
     path = checkout(w)
     w.hc_start = "blocked"
