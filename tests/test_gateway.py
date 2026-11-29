@@ -136,7 +136,8 @@ def test_an_open_request_is_presented_once(hermes):
     cid = f"mu{req['id']}q0"
     assert (msg["chat"], msg["cid"], msg["session"], msg["parse_mode"]) == (DM, cid, f"muster:{req['id']}:0", "HTML")
     assert msg["buttons"] == [("Alpha", f"cl:{cid}:0"), ("Beta", f"cl:{cid}:1"), (fh.OTHER, f"cl:{cid}:other")]
-    assert telegram.T.adapter._clarify_state == {cid: f"muster:{req['id']}:0"}  # Hermes's tap handler needs it
+    # Hermes's tap handler needs the record it makes itself: the session key bound to the sent message
+    assert telegram.T.adapter._clarify_state == {cid: fh.ClarifyPrompt(f"muster:{req['id']}:0", msg["mid"])}
     for part in ("❓ Issue #7\n\nWhich?", "• Alpha: about Alpha", "reply to this message"):
         assert part in msg["text"]
     assert "1. Alpha" not in msg["text"] and "pane" not in msg["text"]  # the buttons carry the labels
@@ -336,6 +337,8 @@ def test_other_sends_a_force_reply_bound_to_the_question(hermes):
 def test_ask_for_text_without_a_bot_or_on_foreign_data_sends_nothing():
     app = fh.Application()
     run(telegram.ask_for_text(fh.Query(4242, 4242, "cl:mu00q0:other")))  # no bot yet
+    log = core.log_path("gateway")
+    assert not log.exists() or "reply prompt" not in log.read_text()  # not tried (and failed on None)
     telegram.T.bot = app.bot
     run(telegram.ask_for_text(fh.Query(4242, 4242, "cl:other")))
     assert app.bot.sent == []
@@ -451,7 +454,7 @@ def test_a_cancelled_waiter_answers_nothing(hermes):
     req = ask()
     run(gateway.scan())
     telegram.release(req["id"])
-    time.sleep(0.2)
+    run(asyncio.sleep(0.2))  # the loop must run, or a wrongly forwarded answer would never be handled
     assert status(req) == "open" and "answer" not in decisions.load(req["id"])
 
 
@@ -741,7 +744,7 @@ def test_the_same_question_without_held_is_staled():
 
 
 def test_a_recent_heartbeat_keeps_it():
-    req = ask(alive=time.time() - 20)
+    req = ask(alive=time.time() - 29)  # just inside ALIVE_MAX (30): the limit is not lower than the test above
     run(gateway.scan())
     assert status(req) == "open" and len(sent()) == 1
 
@@ -1885,9 +1888,9 @@ def test_a_waiting_build_request_reads_its_pull_request_at_most_every_30_s(forum
     forum.clock[0] = time.time() + 60
     conversation.finish("led1")
     tick(forum, 0)
-    tick(forum, 2, n=10)
+    tick(forum, 2, n=14)  # 28 s
     assert len(reads) == 1 and int(thread) in forum.bot.closed
-    tick(forum, 30)
+    tick(forum, 2)  # 30 s
     assert len(reads) == 2
 
 
@@ -2061,6 +2064,9 @@ def test_activity_times_age_at_most_every_five_minutes_and_no_edit_moves_them(cl
     clock[0] = NOW + 120
     run(gateway.scan())
     assert len(telegram.T.adapter.edits) == 1  # the same state inside five minutes: nothing
+    clock[0] = NOW + 299
+    run(gateway.scan())
+    assert len(telegram.T.adapter.edits) == 1  # five minutes, not less
     clock[0] = NOW + 300
     run(gateway.scan())
     assert len(telegram.T.adapter.edits) == 2 and "last activity 5 min ago" in telegram.T.adapter.edits[1][2]
@@ -2098,8 +2104,11 @@ def test_a_refused_post_is_retried_after_a_minute(clock):
     telegram.T.adapter.fail_notes = 1
     run(gateway.scan())
     run(gateway.scan())
-    assert statuses() == [] and progress.load(P)["retry_at"] == NOW + progress.RETRY
-    clock[0] = NOW + progress.RETRY
+    assert statuses() == [] and progress.load(P)["retry_at"] == NOW + 60
+    clock[0] = NOW + 59
+    run(gateway.scan())
+    assert statuses() == []  # a minute, not less
+    clock[0] = NOW + 60
     run(gateway.scan())
     assert len(statuses()) == 1
 

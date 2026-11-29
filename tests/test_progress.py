@@ -206,6 +206,7 @@ def test_archived_is_final():
     launched()
     assert state(archived=True) == ("archived", "Archived", True)
     assert state(ref={"state": "deleted"}) == ("archived", "Archived", True)
+    assert state(ref={"state": "retiring"}) == ("archived", "Archived", True)
 
 
 def test_due():
@@ -217,7 +218,7 @@ def test_due():
     assert progress.due({}, "launched", "x", NOW)
 
 
-def test_hooked_maps_hook_events_and_never_raises():
+def test_hooked_maps_hook_events_and_never_raises(monkeypatch):
     launched()
     progress.hooked(L, "prompt", {"hook_event_name": "UserPromptSubmit"})
     progress.hooked(L, "prompt", {"hook_event_name": "PostToolUseFailure"})
@@ -226,6 +227,8 @@ def test_hooked_maps_hook_events_and_never_raises():
     progress.hooked(L, "notification", {})
     progress.hooked(L, "prompt", ["not", "a", "dict"])
     assert sorted(p.name for p in progress.activity(L).iterdir()) == ["end", "launched", "prompt", "stop", "tool"]
+    monkeypatch.setattr(progress, "touch", lambda *args: 1 / 0)  # a failure that is not an OSError still stays inside
+    progress.hooked(L, "stop", {})
 
 
 def test_without_a_launched_run_nothing_is_written():

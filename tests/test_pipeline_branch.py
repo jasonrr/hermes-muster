@@ -155,6 +155,7 @@ def test_a_p1_gets_one_fix_round_and_one_rereview(br):
     advance(br)
     assert [c["command"] for c in checks(br)[before:]] == ["pytest -q tests/test_1.py", "pytest -q tests/test_2.py"]
     assert len(br["commits"]) == 3 and br["commits"][-1]["message"] == "Fix the branch review's p1 findings"
+    assert br["calls"][-5:] == ["guard", "refuse_merged", "stage", "exclude_untracked", "publish"]
     s = state(br)
     assert s["rereview_base"] == "sha2" and s["step"] == "branch-rereview"
     assert s["sessions"][0]["role"] == "reviewer" and s["sessions"][0]["tab"] == "branch-rereview"

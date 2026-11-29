@@ -67,6 +67,13 @@ def test_a_busy_orca_worktree_is_kept(world, capsys):
     assert "npm run dev" in capsys.readouterr().out
 
 
+def test_a_working_agent_in_an_orca_worktree_keeps_it(world, capsys):
+    world.orca.orca_agents[world.handle]["state"] = "working"
+    window(world)
+    assert orca_removes(world) == []
+    assert "is working" in capsys.readouterr().out
+
+
 def test_a_restarted_orca_keeps_the_worktree(world, capsys):
     world.orca.restart()
     window(world)

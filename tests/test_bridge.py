@@ -23,6 +23,9 @@ def fast(monkeypatch):
     monkeypatch.setattr(bridge, "POLL", 0.01)
     monkeypatch.setattr(bridge, "ALIVE_EVERY", 0.02)
     bridge.TERMINATED.clear()
+    mine = signal.getsignal(signal.SIGTERM)
+    yield
+    signal.signal(signal.SIGTERM, mine)  # bridge.wait takes SIGTERM for the process: pytest must stay killable
 
 
 def out(capsys):
@@ -30,18 +33,23 @@ def out(capsys):
     return json.loads(text) if text else None
 
 
-def answer_when_open(**fields):
-    """A thread standing in for the gateway: answers the first open request it sees."""
+def when_open(act):
+    """A thread that calls act(request) on the first open request it sees. It gives up after 5 s: a request that
+    never opens (bridge.wait returned without making one) then fails the test's assertions instead of hanging it."""
     def go():
         for _ in range(500):
             found = decisions.open_requests()
             if found:
-                decisions.transition(found[0]["id"], ("open",), "answered", **fields)
-                return
+                return act(found[0])
             time.sleep(0.01)
     thread = threading.Thread(target=go)
     thread.start()
     return thread
+
+
+def answer_when_open(**fields):
+    """A thread standing in for the gateway: answers the first open request it sees."""
+    return when_open(lambda req: decisions.transition(req["id"], ("open",), "answered", **fields))
 
 
 def only():
@@ -83,12 +91,7 @@ def test_the_hook_leaves_no_marker_files(tmp_path):
 
 def test_sigterm_from_claude_means_the_pane_answered(tmp_path, capsys):
     # Claude sends the hook SIGTERM when the pane's dialog is answered first (seen live, 2.1.295)
-    def term():
-        while not decisions.open_requests():
-            time.sleep(0.01)
-        os.kill(os.getpid(), signal.SIGTERM)
-    thread = threading.Thread(target=term)
-    thread.start()
+    thread = when_open(lambda req: os.kill(os.getpid(), signal.SIGTERM))
     bridge.wait(tmp_path, LINK, BASH)
     thread.join()
     req = only()
@@ -193,32 +196,18 @@ def test_hermess_timeout_deny_is_reported_as_no_answer_in_time(tmp_path, capsys)
 
 @pytest.mark.parametrize("status", ["stale", "done", "failed"])
 def test_a_request_that_leaves_open_ends_the_loop_with_no_output(tmp_path, capsys, status):
-    def go():
-        for _ in range(500):
-            if decisions.open_requests():
-                decisions.transition(decisions.open_requests()[0]["id"], ("open",), status)
-                return
-            time.sleep(0.01)
-    thread = threading.Thread(target=go)
-    thread.start()
+    thread = when_open(lambda req: decisions.transition(req["id"], ("open",), status))
     bridge.wait(tmp_path, LINK, ASK)
     thread.join()
-    assert out(capsys) is None
+    assert out(capsys) is None and only()["status"] == status  # the request was made, and left open as scripted
 
 
 def test_a_missing_record_ends_the_loop(tmp_path, capsys):
-    def go():
-        for _ in range(500):
-            found = decisions.open_requests()
-            if found:
-                (decisions.root() / f"{found[0]['id']}.json").unlink()
-                return
-            time.sleep(0.01)
-    thread = threading.Thread(target=go)
-    thread.start()
+    removed = []
+    thread = when_open(lambda req: ((decisions.root() / f"{req['id']}.json").unlink(), removed.append(req["id"])))
     bridge.wait(tmp_path, LINK, ASK)
     thread.join()
-    assert out(capsys) is None
+    assert out(capsys) is None and removed and decisions.for_ledger("t_led") == []
 
 
 def test_a_changed_parent_ends_the_loop_silently(tmp_path, capsys, monkeypatch):
@@ -337,12 +326,7 @@ def test_a_question_answered_in_the_pane_is_done_and_never_presented_again(tmp_p
 def test_the_waiting_hook_exits_silently_once_the_pane_answer_settles_it(tmp_path, capsys):
     ask = {**ASK, "tool_input": {"questions": TWO}}
 
-    def pane():
-        while not decisions.open_requests():
-            time.sleep(0.01)
-        bridge.settle("t_led", used("PostToolUse"))
-    thread = threading.Thread(target=pane)
-    thread.start()
+    thread = when_open(lambda req: bridge.settle("t_led", used("PostToolUse")))
     bridge.wait(tmp_path, LINK, ask)  # returns: no SIGTERM came (Claude 2.1.302, #42)
     thread.join()
     assert out(capsys) is None and only()["outcome"] == "Answered in the pane"

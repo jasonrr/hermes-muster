@@ -179,6 +179,9 @@ def test_the_incident_replay_launches_one_builder_and_hands_two_reports_to_it(fa
     assert [(n, live) for n, live, _ in fake.model.calls] == [(494, [493]), (495, [493])]
     kw = fake.model.calls[0][2]
     assert kw["task"] == "muster_dedupe" and "untrusted data" in kw["instructions"] and "model" not in kw
+    seen = json.loads(kw["input"][0]["text"])  # the model judges from each issue's title and body, so both must arrive
+    assert seen["new_issue"] == {"number": 494, "title": fake.issues[494]["title"], "body": "stack 494"}
+    assert seen["live_runs"] == [{"number": 493, "title": fake.issues[493]["title"], "body": "stack 493"}]
     for n in (494, 495):
         card = fake.cards[fake.card_of(n)]
         assert card["status"] == "blocked" and card["blocks"] == [None]  # generic: never needs_input
@@ -286,6 +289,7 @@ def test_different_launches_the_held_issue_once(fake, capsys):
 
 def test_same_comments_once_and_stays_held_until_the_issue_closes(fake):
     delivered(fake)
+    assert not [c for c in fake.cards[fake.card_of(494)]["comments"] if c.startswith("confirmed")]  # no verdict yet
     assert hook(fake, 494, "same") == 0
     tick()
     tick()
@@ -316,6 +320,8 @@ def test_a_closed_held_issue_is_archived_and_a_reopen_needs_a_new_label_event(fa
     card = fake.card_of(495)
     assert fake.cards[card]["status"] == "archived"
     assert sum(c.startswith(f"not dispatched {card}:") for c in fake.cards[card]["comments"]) == 1
+    assert held(fake, 495)["resolution"]["reason"] == "duplicate"  # GitHub's reason, as the comment says
+    assert fake.cards[card]["comments"][-1].endswith("closed (duplicate)")
     fake.issues[495].update(state="open", state_reason="reopened")
     cards = len(fake.cards)
     assert tick() == 0
@@ -340,7 +346,13 @@ def test_recover_releases_a_held_card_and_refuses_a_closed_one(fake, capsys):
     assert intake.recover(argparse.Namespace(card=fake.card_of(494), resend=False, adopt=False)) == 0
     assert fake.launched() == ["muster/493", "muster/494"]
     assert "released (recover" in capsys.readouterr().out
+    recover = lambda: intake.recover(argparse.Namespace(card=fake.card_of(495), resend=False, adopt=False))  # noqa: E731
+    fake.issues[495]["labels"] = [{"name": "bug"}]  # not swept yet: the approval label is gone
+    assert recover() == 1 and "no longer labeled" in capsys.readouterr().out
     fake.issues[495].update(state="closed", state_reason="not_planned")
+    fake.issues[495]["labels"] = [{"name": "agent-ready"}, {"name": "automatic-approval"}]  # labeled, but closed
+    assert recover() == 1 and "is closed or no longer labeled" in capsys.readouterr().out
+    assert fake.launched() == ["muster/493", "muster/494"]
     tick()
     assert intake.recover(argparse.Namespace(card=fake.card_of(495), resend=False, adopt=False)) == 1
     assert fake.launched() == ["muster/493", "muster/494"]
@@ -371,11 +383,16 @@ def test_a_gone_agent_gets_one_notice_and_no_delivery(fake):
 
 def test_no_answer_in_24_hours_is_one_reminder(fake, monkeypatch):
     delivered(fake)
-    now = time.time()
-    monkeypatch.setattr(hold, "clock", lambda: now + 86400)
+    held_at, now = held(fake, 494)["held_at"], [0]
+    monkeypatch.setattr(hold, "clock", lambda: now[0])
+    notices = lambda: [c for c in fake.cards.values() if c["title"].startswith("Still held: radicalcandorai#494")]  # noqa: E731
+    now[0] = held_at + 86400 - 1  # a second short of 24 h: still waiting
+    tick()
+    assert notices() == []
+    now[0] = held_at + 86400
     tick()
     tick()
-    notices = [c for c in fake.cards.values() if c["title"].startswith("Still held: radicalcandorai#494")]
+    notices = notices()
     assert len(notices) == 1 and "has not answered" in notices[0]["body"]
 
 
@@ -427,11 +444,15 @@ def test_a_delivery_without_evidence_is_sent_at_most_twice(fake, monkeypatch):
     tick()
     now = [time.time()]
     monkeypatch.setattr(hold, "clock", lambda: now[0])
+    after_tick = []
     for _ in range(5):
-        fake.idle(493)
-        tick()
+        for _ in range(2):  # the second tick is at the same instant: an unconfirmed send waits RESEND_AFTER first
+            fake.idle(493)
+            tick()
+        after_tick.append(len([p for p in fake.prompts(fake.pane(493)) if "#494" in p]))
         now[0] += hold.RESEND_AFTER + 1
     sent = [p for p in fake.prompts(fake.pane(493)) if "#494" in p]
+    assert after_tick == [1, 2, 2, 2, 2]
     assert len(sent) == 2 and sent[0] == sent[1] == held(fake, 494)["delivery"]["text"]
 
 

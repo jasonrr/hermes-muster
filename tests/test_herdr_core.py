@@ -134,8 +134,9 @@ def test_open_tab_reuses_a_live_terminal_and_labels_it_into_a_space_later(w, mon
 def test_open_tab_refuses_a_name_live_in_another_workspace(w):
     path = checkout(w)
     w.term("run-x", "/other", {"muster.path": "/other"})
-    with pytest.raises(core.CommandError):
+    with pytest.raises(core.CommandError, match="belongs to /other"):
         herdr_core.open_tab(path, path, "run", [], "run-x")
+    assert not calls(w, "hc", "run")  # refused before anything was started or labelled
 
 
 def test_agent_maps_hc_status_to_herdrs_shape(w):
@@ -199,7 +200,7 @@ def test_start_agent_types_nothing_into_a_pane_running_something_else(w):
     path = checkout(w)
     herdr_core.open_tab(path, path, "run", [], "run-x")
     next(t for t in w.hc.values() if t["name"] == "run-x")["foreground"] = {"argv": ["vim"], "pid": 1}
-    with pytest.raises(core.CommandError):
+    with pytest.raises(core.CommandError, match="already runs vim"):  # not the 120 s timeout's own error
         herdr_core.start_agent("run-x", "claude", "run-x", [], [])
     assert w.typed == []
 
@@ -209,7 +210,7 @@ def test_start_agent_times_out(w, monkeypatch):
     w.hc_start = "none"
     herdr_core.open_tab(path, path, "run", [], "run-x")
     jump(monkeypatch, 0, 121)
-    with pytest.raises(core.CommandError):
+    with pytest.raises(core.CommandError, match="was not ready in run-x within 120 s"):
         herdr_core.start_agent("run-x", "claude", "run-x", [], [])
 
 
@@ -218,6 +219,20 @@ def test_prompt_delivers_with_turn_proof(w):
     assert herdr_core.prompt("run-x", "the brief") == "working"
     assert w.submitted == ["the brief"]
     assert w.calls[-1] == ["hc", "send", "--wait", "--timeout", "10", "--json", "--", "run-x", "the brief"]
+
+
+def test_prompt_reports_blocked_when_the_turn_stops_at_a_dialog(w, monkeypatch):
+    w.hc_live(w.clone, "muster/7", "run-x")
+    real = core.run
+
+    def run(argv, env=None):
+        out = real(argv, env)
+        if argv[:2] == ["hc", "send"] and "--wait" in argv:  # hc: the turn started, then waited at a dialog
+            return json.dumps({**json.loads(out), "wait": {"status": "blocked", "ended": False}})
+        return out
+    monkeypatch.setattr(core, "run", run)
+    assert herdr_core.prompt("run-x", "the brief") == "blocked"
+    assert w.submitted == ["the brief"]
 
 
 def test_prompt_on_a_dialog_raises_blocked_and_sends_nothing(w):
@@ -279,7 +294,7 @@ def test_quiet_passes_an_idle_agent_and_the_spaces_shell(w):
     path, _ = w.hc_live(w.clone, "muster/7", "run-x", state="done")
     herdr_core.space(path)
     seen = herdr_core.quiet(path)
-    assert len(seen) == 2
+    assert sorted((str(e[1]), e[2], e[3]) for e in seen) == [("None", None, None), ("run-x", "claude", "done")]
     json.dumps(seen)
 
 
@@ -447,7 +462,44 @@ def test_quiet_passes_a_leftover_status_when_the_shell_is_the_foreground(w):
     t = w.hc[a]
     del w.procs[t["foreground"]["pid"]]  # Claude exited; hc left "working"
     t["foreground"] = {"argv": ["/bin/zsh", "-l"], "pid": t["pid"], "cwd": path}
-    herdr_core.quiet(path)
+    assert [e[0] for e in herdr_core.quiet(path)] == [a]
+
+
+def test_quiet_refuses_a_terminal_whose_shell_is_not_running(w):
+    path, a = w.hc_live(w.clone, "muster/7", "run-x", state="done")
+    del w.procs[w.hc[a]["pid"]]
+    with pytest.raises(NotReady, match="is not running"):
+        herdr_core.quiet(path)
+
+
+def with_machine_space(w, monkeypatch):
+    """The app lists a space of a remote machine on the same folder (herdr-app ls: "machine" set)."""
+    real = core.run
+
+    def run(argv, env=None):
+        out = real(argv, env)
+        if argv == ["herdr-app", "ls"]:
+            spaces = json.loads(out)["spaces"]
+            return json.dumps({"spaces": [{**s, "machine": "remote"} if s["id"] == "remote" else s for s in spaces]})
+        return out
+    monkeypatch.setattr(core, "run", run)
+
+
+def test_a_space_of_a_remote_machine_on_the_folder_is_not_the_checkouts_space(w, monkeypatch):
+    path = checkout(w)
+    w.spaces["remote"] = {"name": "x", "folder": path}
+    with_machine_space(w, monkeypatch)
+    herdr_core.open_tab(path, path, "run", [], "run-x")
+    assert len(calls(w, "herdr-app", "do", "space.new")) == 1
+    assert calls(w, "hc", "label")[-1][3] != "herdr.space=remote"
+
+
+def test_remove_does_not_close_a_remote_machines_space_on_the_folder(w, monkeypatch):
+    path, _ = w.hc_live(w.clone, "muster/7", "run-x", state="done")
+    w.spaces["remote"] = {"name": "x", "folder": path}
+    with_machine_space(w, monkeypatch)
+    w.handle(herdr_core.remove_argv(path, path, False))
+    assert "remote" in w.spaces and path not in w.worktrees
 
 
 def test_kind_ignores_a_stray_brace_before_the_json():

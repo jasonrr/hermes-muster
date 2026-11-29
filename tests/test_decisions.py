@@ -302,6 +302,9 @@ def test_the_checked_handoff_is_stored_whole_and_refused_when_too_long(world, tm
     assert req["activation"] == handoff and decisions.fresh(req)["activation"] == handoff
     for r in decisions.for_ledger("t_1", "build"):
         decisions.transition(r["id"], ("open",), "stale")
+    assert decisions.recommend(rec_args(tmp_path, activation="x" * decisions.FEEDBACK_MAX)) == 0  # at the limit: kept
+    for r in decisions.for_ledger("t_1", "build"):
+        decisions.transition(r["id"], ("open",), "stale")
     made = len(decisions.for_ledger("t_1", "build"))
     assert decisions.recommend(rec_args(tmp_path, activation="x" * (decisions.FEEDBACK_MAX + 1))) == 1
     err = capsys.readouterr().err
@@ -373,6 +376,7 @@ def test_refuses_empty_or_oversize_files(world, tmp_path, capsys):
     assert decisions.recommend(rec_args(tmp_path, review="  \n")) == 1
     assert decisions.recommend(rec_args(tmp_path, "send-back", feedback="")) == 1
     assert decisions.recommend(rec_args(tmp_path, review="x" * (events.PROPOSAL_MAX + 1))) == 1
+    assert "bytes, over" in capsys.readouterr().err  # the file cap, not the later summary rule
     assert decisions.for_ledger("t_1") == []
 
 
@@ -1242,6 +1246,7 @@ def test_leave_pending_leaves_the_approval_question_open(world):
 
 @pytest.mark.parametrize("answer, reply, what", BOTH)
 def test_a_tap_before_the_builder_asks_is_kept_and_given_once_it_asks(world, answer, reply, what):
+    save_versions("one", "two")  # the reviewed version, PIN's v2, is the newest saved: not replaced
     rid = design(answer)
     decisions.execute(rid)
     assert state(rid)[0] == "executing" and decisions.for_ledger("t_1", "design") == [decisions.load(rid)]  # no re-ask
@@ -1353,10 +1358,12 @@ def test_a_question_asked_after_an_early_tap_that_ended_unanswered_ends_it_undel
     assert decisions.load(q2)["status"] == "open" and "partial" not in decisions.load(q2)
 
 
-def test_a_question_that_ends_before_delivery_says_nothing_was_approved(world):
+@pytest.mark.parametrize("ending, outcome", [("stale", "Ended: the builder stopped waiting. Nothing was sent."),
+                                            ("done", "Answered in the pane")])  # done, but not by the bridge's delivery
+def test_a_question_that_ends_before_delivery_says_nothing_was_approved(world, ending, outcome):
     ask, rid = approval(), design({"action": "approve"})
     decisions.execute(rid)
-    decisions.transition(ask, ("answered",), "stale", outcome="Ended: the builder stopped waiting. Nothing was sent.")
+    decisions.transition(ask, ("answered",), ending, outcome=outcome)
     assert settle(rid) is None
     assert state(rid) == ("failed", "Not delivered: the builder's question ended without it. Nothing was approved.")
 

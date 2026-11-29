@@ -112,7 +112,8 @@ def test_answer_under_hermes_exits_2_and_records_nothing(home, capsys):
 
 def test_a_bad_id_exits_2(home, capsys):
     for argv in (["show", "../x"], ["answer", "XYZ", "--allow"]):
-        assert run(capsys, "decisions", *argv)[0] == 2
+        code, _, err = run(capsys, "decisions", *argv)
+        assert code == 2 and "16 lowercase hex" in err  # refused before any file is read (../x would escape the dir)
     assert run(capsys, "decisions", "show", "0" * 16)[0] == 2
 
 
@@ -203,6 +204,10 @@ def test_a_finished_run_without_a_build_request_is_a_review(home, capsys):
     (config.data_dir() / "runs" / made["id"] / "run.json").write_text("{}")
     reviews = json.loads(run(capsys, "decisions", "list", "--json")[1])["reviews"]
     assert [(r["kind"], r["ledger"]) for r in reviews] == [("build", made["id"])]
+    unfinished = card("working")  # a run whose card is not done yet is not a review
+    (config.data_dir() / "runs" / unfinished["id"]).mkdir(parents=True)
+    (config.data_dir() / "runs" / unfinished["id"] / "run.json").write_text("{}")
+    assert [r["ledger"] for r in json.loads(run(capsys, "decisions", "list", "--json")[1])["reviews"]] == [made["id"]]
     decisions.create("build", made["id"], head="h")
     assert json.loads(run(capsys, "decisions", "list", "--json")[1])["reviews"] == []
 
@@ -238,12 +243,15 @@ def test_a_revised_review_card_is_a_review_until_its_head_has_a_request(home, ca
     made = card("review:t_1:abc123")
     reviews = json.loads(run(capsys, "decisions", "list", "--json")[1])["reviews"]
     assert reviews == [{"kind": "build", "ledger": "t_1", "head": "abc123", "card": made["id"]}]
+    decisions.create("build", "t_1", head="older")  # a request for another head does not cover it
+    assert json.loads(run(capsys, "decisions", "list", "--json")[1])["reviews"] == reviews
     decisions.create("build", "t_1", head="abc123")
     assert json.loads(run(capsys, "decisions", "list", "--json")[1])["reviews"] == []
 
 
 def test_a_blocked_card_is_listed_with_its_reason(home, capsys):
     made = card("k")
+    card("fine")  # a card that is not blocked stays out
     ledger.call(config.settings["board"], ["block", made["id"], "launch failed", "--kind", "capability"])
     blocked = json.loads(run(capsys, "decisions", "list", "--json")[1])["blocked"]
     assert blocked == [{"card": made["id"], "title": "k", "block_kind": "capability", "reason": "launch failed"}]
@@ -356,6 +364,8 @@ def test_after_the_design_is_decided_only_the_unanswered_slots_are_listed_and_an
     item = listed(capsys)[rid]
     assert [q["text"] for q in item["questions"]] == ["Which cache?", "Which queue?"] and len(item["choices"]) == 2
     assert run(capsys, "decisions", "answer", rid, "--choice", "pg")[0] == 2  # one per unanswered question
+    assert run(capsys, "decisions", "answer", rid, "--choice", "pg", "--choice", "sqlite", "--choice", "pg")[0] == 2
+    assert decisions.load(rid)["status"] == "open" and "note" not in item  # the design is decided: nothing hides a slot
     assert run(capsys, "decisions", "answer", rid, "--choice", "pg", "--choice", "sqlite")[0] == 0
     req = decisions.load(rid)
     assert req["status"] == "answered" and [a["step"] for a in req["audit"]].count("answered") == 1

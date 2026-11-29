@@ -467,6 +467,9 @@ def test_unsaved_unfinished_work_is_kept_and_warns_the_human_once(world, dirty, 
     for _ in range(24):  # two more hours of cron: no second page
         tick(world, 5)
     assert world.blocks == {card: 1} and len(world.cards) == 1
+    board = ["hermes", "kanban", "--board", config.settings["board"]]
+    creates = [c for c in world.calls if c[:4] == board and c[4] == "create"]
+    assert len(creates) == 1  # the dedupe, not the fake's idempotency key, stops the second page
     assert removes(world) == []
     assert not any(c[:2] == ["git", "-C"] and c[3] in ("push", "reset", "checkout", "clean", "stash")
                    for c in world.calls)
@@ -600,6 +603,14 @@ def test_anything_not_a_verified_copy_still_counts_as_unsaved(world, rel, change
     assert rel not in artifacts and any(rel == line[3:] or rel.startswith(line[3:] + "/") for line in rest)
 
 
+def test_a_file_reached_through_a_symlinked_directory_is_not_read(tmp_path):
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real" / "f").write_text("x")
+    (tmp_path / "d").symlink_to(tmp_path / "real")
+    assert cleanup.regular(tmp_path, "real/f") == b"x"
+    assert cleanup.regular(tmp_path, "d/f") is None
+
+
 def test_tracked_or_staged_scaffolding_is_never_a_copy(world):
     main = real_checkouts(world)
     git(world.path, "add", "AGENTS.md")
@@ -701,6 +712,8 @@ def test_worktree_on_the_wrong_issue_branch_blocks_removal(world):
     lambda w: w.pulls[0]["base"].__setitem__("ref", "dev"),
     lambda w: w.pulls[0].__setitem__("body", "Closes #150\n"),
     lambda w: w.pulls[0].__setitem__("body", "no closing line here\n"),
+    lambda w: w.pulls[0]["head"].__setitem__("ref", "muster/16"),  # merged from another branch
+    lambda w: w.pulls[0]["head"]["repo"].__setitem__("full_name", "fork/r"),  # merged from a fork's branch
 ])
 def test_pr_check_blocks_removal(world, mutate):
     mutate(world)
@@ -742,10 +755,20 @@ def test_a_gap_over_max_gap_restarts_the_quiet_window(world):
     assert removes(world) == []
 
 
+@pytest.mark.parametrize("jump", [1000, -100])  # more than MAX_GAP ahead, and backwards
+def test_a_clock_that_jumps_between_the_check_and_the_recheck_keeps_the_worktree(world, monkeypatch, capsys, jump):
+    window(world, runs=5)  # through minute 25
+    world.t[0] += 300
+    calls = []
+    monkeypatch.setattr(cleanup, "clock", lambda: world.t[0] + (jump if calls.append(1) or len(calls) > 1 else 0))
+    assert main([]) == 0  # minute 30: the first read is the check's, the second the recheck's
+    assert removes(world) == [] and "changed on the recheck" in capsys.readouterr().out
+
+
 def test_merged_at_far_ahead_of_the_clock_is_not_trusted(world, capsys):
-    world.t[0] = MERGED_EPOCH - cleanup.SKEW - cleanup.IDLE - 400  # still ahead after the window
+    world.t[0] = MERGED_EPOCH - 2500  # 700 s ahead of the clock at the end of the window, SKEW is 300
     window(world)
-    assert "clock" in capsys.readouterr().out
+    assert "clock not trusted" in capsys.readouterr().out
     assert removes(world) == []
 
 
@@ -790,6 +813,8 @@ def test_dry_run_prints_would_remove_and_makes_no_call(world, capsys):
     window(world, argv=["--dry-run"])
     assert removes(world) == []
     assert "would remove" in capsys.readouterr().out
+    tick(world, 5, ["--dry-run"])  # a dry run keeps the quiet clock: the next one still would remove
+    assert removes(world) == [] and "would remove" in capsys.readouterr().out
 
 
 def test_dry_run_prints_would_warn_and_pages_no_one(world, capsys):
@@ -816,6 +841,13 @@ def test_say_redacts_anything_shaped_like_a_github_token(capsys):
     assert "[redacted]" in out
     assert "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" not in out
     assert "github_pat_11ABC_xyz" not in out
+
+
+def test_logged_redacts_anything_shaped_like_a_github_token_in_the_log_file_too(capsys):
+    cleanup.logged("token ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 found")
+    log = core.log_path("cleanup").read_text()
+    assert "[redacted]" in log and "ghp_" not in log
+    assert "ghp_" not in capsys.readouterr().out
 
 
 # 16. malformed herdr entry -------------------------------------------------------------
@@ -1064,6 +1096,14 @@ def test_an_untapped_design_review_or_a_retrying_wake_does_not_hold_an_archived_
         json.dumps({"ledger": "t_1", "kind": "design", "status": "open"}))  # advisory: nothing waits on it
     (runs.run_dir("t_1") / "outbox").mkdir(parents=True)  # nor a design wake still retrying
     (runs.run_dir("t_1") / "outbox" / "1-design.json").write_text("{}")
+    window(world)
+    assert removes(world) == [["herdr", "worktree", "remove", "--workspace", "wR"]]
+
+
+def test_another_runs_open_request_does_not_hold_an_archived_run(world):
+    closed_unmerged(world, "archived")
+    (core.config.data_dir() / "decisions").mkdir(parents=True)
+    (core.config.data_dir() / "decisions" / "r1.json").write_text(json.dumps({"ledger": "t_other", "status": "open"}))
     window(world)
     assert removes(world) == [["herdr", "worktree", "remove", "--workspace", "wR"]]
 
@@ -1348,6 +1388,13 @@ def test_an_open_pull_request_is_still_in_review_and_keeps_the_topic_open(world)
     resolvable(world)
     world.pulls = [dict(world._pr(), state="open", merged_at=None)]
     window(world)
+    assert topic()["state"] == "open" and "resolved_at" not in topic()
+
+
+def test_an_older_open_pull_request_keeps_the_topic_open_though_the_newest_merged(world):
+    resolvable(world)
+    world.pulls.insert(0, dict(world._pr(number=9), state="open", merged_at=None))
+    assert main([]) == 0
     assert topic()["state"] == "open" and "resolved_at" not in topic()
 
 
@@ -1816,7 +1863,7 @@ def test_a_card_naming_an_unknown_host_keeps_only_that_worktree(world, capsys):
     world._write_card()
     world.extra = []
     _analysis(world, "wY-x.json", "wY", "x", "term_y")
-    assert main([]) in (0, 1)
+    assert main([]) == 1  # the unknown host is a reported failure
     out = capsys.readouterr().out
     assert "kept" in out and "bogus" in out
     assert "wY x: kept, quiet clock starts now" in out

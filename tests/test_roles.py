@@ -46,7 +46,8 @@ def test_home_and_musters_own_folders_are_hidden_from_every_role(monkeypatch):
 
 def test_with_no_bot_login_configured_nothing_extra_is_hidden(monkeypatch):
     monkeypatch.setitem(config.settings, "gh_config_dir", "")
-    assert "" not in roles.hidden() and "." not in roles.hidden()
+    own = config.home() if config.standalone else core.hermes_home()
+    assert roles.hidden() == [str(Path.home()), str(config.data_dir()), str(own)]
 
 
 def test_a_debugger_cannot_write_the_worktree_and_has_no_edit_tool():

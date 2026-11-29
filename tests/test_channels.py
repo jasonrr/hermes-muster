@@ -115,6 +115,8 @@ def test_a_failed_durable_send_retries_only_the_unsent_questions(durable):
     rid = two()
     durable.fail_at = 1
     asyncio.run(gateway.scan())
+    asyncio.run(gateway.scan())
+    assert durable.calls == [(rid, [0, 1])]  # the backoff has not passed: nothing is sent again yet
     gateway.S.retry[rid] = (0, 2)  # the backoff has passed
     asyncio.run(gateway.scan())
     assert durable.calls == [(rid, [0, 1]), (rid, [1])] and durable.edits == []  # no Superseded edit

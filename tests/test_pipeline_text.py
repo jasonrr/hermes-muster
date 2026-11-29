@@ -1,7 +1,9 @@
 """pipeline text: the plan parser, the findings reader, the briefs, the checklist and the comment."""
 
+import contextlib
 import json
 import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -33,6 +35,13 @@ def test_parse_reads_titles_models_verify_and_ignores_fences():
     assert (one["n"], one["title"], one["model"], one["verify"]) == (1, "First task", "opus", "pytest -q")
     assert (two["n"], two["model"], two["verify"]) == (2, "sonnet", "make test")
     assert "## Task 9" in one["text"] and one["text"].startswith("## Task 1") and "Task 2" not in one["text"]
+    assert pipeline.parse("## Task 1\n**  Padded  **\n**Verify:** x\n")[0]["title"] == "Padded"
+
+
+def test_parse_a_heading_with_more_after_the_number_is_not_a_task():
+    text = "## Task 1\n**T**\n**Verify:** x\n## Task 2: later\nnot a task\n"
+    [task] = pipeline.parse(text)
+    assert "later" not in task["text"]
 
 
 def test_parse_tilde_and_indented_fences():
@@ -43,6 +52,7 @@ def test_parse_tilde_and_indented_fences():
 @pytest.mark.parametrize("text, message", [
     ("nothing", "the plan has no ## Task N heading"),
     ("## Task 1\n\nplain\n**Verify:** x", "Task 1 has no \\*\\*title\\*\\* line"),
+    ("## Task 1\n****\n**Verify:** x", "Task 1 has no \\*\\*title\\*\\* line"),
     ("## Task 1\n**T**\n**Model:** gpt\n**Verify:** x", "Task 1: model gpt is not one of haiku, sonnet, opus"),
     ("## Task 1\n**T**\n", "Task 1 has no Verify command"),
     ("## Task 1\n**T**\n**Verify:** ``", "Task 1 has no Verify command"),
@@ -66,6 +76,11 @@ def test_lenses_from_the_real_file_and_defaults():
     for empty in ("", None, "## Lenses\n- Bad Name: x\n"):
         got = pipeline.lenses(empty)
         assert got == pipeline.DEFAULT_LENSES and got is not pipeline.DEFAULT_LENSES
+
+
+def test_lenses_come_only_from_the_exact_lenses_heading():
+    assert pipeline.lenses("## Lenses and more\n- a: one\n") == pipeline.DEFAULT_LENSES
+    assert pipeline.lenses("## Lenses\n- Upper: one\n") == pipeline.DEFAULT_LENSES  # names are lowercase
 
 
 def test_lenses_stop_at_the_next_heading():
@@ -110,6 +125,8 @@ def test_read_findings_missing_symlink_directory_and_big(tmp_path):
     assert pipeline.read_findings(str(tmp_path)) == none
     big = write_findings(tmp_path, "x" * (pipeline.FINDINGS_MAX + 1), "big.json")
     assert pipeline.read_findings(big) == (None, "the findings file is over 64 KB")
+    exact = write_findings(tmp_path, "x" * pipeline.FINDINGS_MAX, "exact.json")  # at the cap: read, then not JSON
+    assert pipeline.read_findings(exact) == (None, "the findings file is not in the asked shape")
 
 
 F = [{"severity": "p1", "verdict": "real", "where": "a.py:1", "summary": "S", "scenario": "C"},
@@ -172,10 +189,23 @@ def test_comment():
     assert pipeline.comment("Title", []) == "Title\n\nNo findings."
 
 
+def read_bounded(read, path):
+    """read(path) on a thread: a reader that blocks on a FIFO fails the test instead of hanging the run."""
+    got = []
+    thread = threading.Thread(target=lambda: got.append(read(path)), daemon=True)
+    thread.start()
+    thread.join(10)
+    if thread.is_alive():
+        with contextlib.suppress(OSError):  # let the blocked open return, then fail
+            os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+        pytest.fail(f"{read.__name__} blocked on {path}")
+    return got[0]
+
+
 def test_read_findings_does_not_block_on_a_fifo(tmp_path):
     fifo = tmp_path / "f.json"
     os.mkfifo(fifo)
-    assert pipeline.read_findings(str(fifo)) == (None, "no findings file was written")
+    assert read_bounded(pipeline.read_findings, str(fifo)) == (None, "no findings file was written")
 
 
 def test_read_findings_survives_deep_nesting(tmp_path):
@@ -203,6 +233,11 @@ def test_parse_a_longer_fence_is_closed_only_by_an_equal_or_longer_one():
     text = "## Task 1\n**T**\n````\n```\n````\n**Verify:** x\n## Task 2\n**T**\n**Verify:** y\n"
     assert [t["n"] for t in pipeline.parse(text)] == [1, 2]
     text = "## Task 1\n**T**\n~~~~\n**Verify:** hidden\n~~~\n**Verify:** hidden\n~~~~\n**Verify:** shown\n"
+    assert pipeline.parse(text)[0]["verify"] == "shown"
+
+
+def test_parse_a_fence_is_not_closed_by_the_other_fence_character():
+    text = "## Task 1\n**T**\n```\n~~~\n**Verify:** hidden\n```\n**Verify:** shown\n"
     assert pipeline.parse(text)[0]["verify"] == "shown"
 
 

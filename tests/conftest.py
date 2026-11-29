@@ -11,11 +11,14 @@ from muster import config, core
 import muster.hosts.orca as orca
 
 # Hermes's own launcher puts its checkout root on sys.path; its venv's editable-install map can predate newer
-# root modules (hermes_yaml). Appended, so this repo's own packages still win.
+# root modules (hermes_yaml). Appended, so this repo's own packages still win. An interpreter without Hermes (this
+# repo's .venv) gets the checkout too: core.display needs Hermes's redactor (agent.redact), and without it those
+# tests fail for a reason that says nothing about muster.
 _hermes = importlib.util.find_spec("hermes_cli")
-_hermes_root = str(Path(_hermes.origin).parent.parent) if _hermes and _hermes.origin else None
-if _hermes_root and _hermes_root not in sys.path:
-    sys.path.append(_hermes_root)
+_hermes_root = (Path(_hermes.origin).parent.parent if _hermes and _hermes.origin
+                else Path(os.environ.get("HERMES_AGENT_DIR") or Path.home() / ".hermes" / "hermes-agent"))
+if (_hermes_root / "agent" / "redact.py").is_file() and str(_hermes_root) not in sys.path:
+    sys.path.append(str(_hermes_root))
 
 REPO_NAMES = ("radicalcandorai", "radicalcandorwebsite", "RC-Data-Tools", "hermes-rc-engineering-intake")
 
@@ -65,14 +68,3 @@ def standalone_home(sandbox, monkeypatch):
     keys = ("repos", "worktrees", "gh_config_dir", "approver_login", "approver_id")
     (home / "config.toml").write_text("".join(f"{k} = {json.dumps(config.settings[k])}\n" for k in keys))
     return home
-
-
-KNOWN_FAILURES = {line.strip() for line in (Path(__file__).parent / "known_failures.txt").read_text().splitlines()
-                  if line.strip() and not line.startswith("#")}
-
-
-def pytest_collection_modifyitems(config, items):
-    """Expect the tests listed in known_failures.txt to fail: they fail on main for a reason outside this repo."""
-    for item in items:
-        if item.nodeid in KNOWN_FAILURES:
-            item.add_marker(pytest.mark.xfail(reason="known failure on main (tests/known_failures.txt)", strict=False))

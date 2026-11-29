@@ -188,10 +188,17 @@ def test_a_working_agent_is_left_alone_and_an_idle_one_waits_for_its_stop_hook(p
     advance(pipe)
     advance(pipe)
     assert checks(pipe) == [] and state(pipe)["idle_since"] is not None
+    agents(pipe, "working")  # it went on working: the idle clock starts over
+    advance(pipe)
+    assert state(pipe)["idle_since"] is None
+    agents(pipe, "idle")
+    advance(pipe)
+    assert state(pipe)["idle_since"] is not None
     now = time.time()
     monkeypatch.setattr(time, "time", lambda: now + adhoc.IDLE_AFTER)
     advance(pipe)
     assert len(checks(pipe)) == 1 and state(pipe)["step"] == "review"
+    assert state(pipe)["idle_since"] is None  # a new step starts its own idle clock
 
 
 def test_a_passing_check_commits_and_starts_the_reviewer_in_a_new_tab(pipe):
@@ -208,18 +215,27 @@ def test_a_passing_check_commits_and_starts_the_reviewer_in_a_new_tab(pipe):
     text = brief(pipe)
     assert "git diff base0..HEAD" in text and "Write part one." in text and "Write part two." not in text
     assert len(checks(pipe)) == 1 and len(pipe["world"].submitted) == 2
+    # the worktree is guarded and the pull request checked before anything runs; what the check wrote is left out
+    assert pipe["calls"] == ["guard", "refuse_merged", "stage", "exclude_untracked", "publish"]
 
 
 def test_a_failing_check_starts_a_new_coder_with_its_output(pipe):
     pipe["fail"] = "E assert 1 == 2\nFAILED tests/test_1.py"
     settle(pipe)
     advance(pipe)
-    assert pipe["commits"] == []
+    assert pipe["commits"] == [] and "exclude_untracked" in pipe["calls"]
     s = state(pipe)
     assert s["step"] == "coder" and s["tasks"][0]["rounds"] == 1 and s["seq"] == 2
     text = brief(pipe)
     assert "The check 'pytest -q tests/test_1.py' failed. Its output ends:\n\n> E assert 1 == 2\n> FAILED" in text
     assert "## What must be fixed before this task is done" in text
+
+
+def test_a_long_check_output_is_cut_to_its_last_40_lines(pipe):
+    pipe["fail"] = "\n".join(f"line {i}" for i in range(60))
+    settle(pipe)
+    text = brief(pipe)
+    assert "> line 59" in text and "> line 20" in text and "> line 19" not in text
 
 
 def test_a_p2_finding_goes_back_to_a_coder(pipe):
@@ -230,6 +246,8 @@ def test_a_p2_finding_goes_back_to_a_coder(pipe):
     s = state(pipe)
     assert s["step"] == "coder" and s["tasks"][0]["rounds"] == 1 and s["sessions"][0]["role"] == "coder"
     assert "> p2 real a.py:0: finding p2 Scenario: it breaks" in brief(pipe)
+    settle(pipe)  # the fix passes its check: the next reviewer still reads the whole task from its first base
+    assert state(pipe)["step"] == "review" and "git diff base0..HEAD" in brief(pipe)
 
 
 def test_a_p3_only_review_ticks_the_task_and_starts_the_next(pipe):
@@ -365,6 +383,7 @@ def test_a_request_staled_from_outside_lets_the_sessions_decide(pipe):
     agents(pipe, "working")
     advance(pipe)
     assert state(pipe)["request"] is None and len(requests(pipe)) == 1
+    assert pipe["board"]["cards"]["t_wait2"] == "archived"  # its wait card is closed with it
     settle(pipe)
     new = state(pipe)["request"]
     assert new and new != rid and len(requests(pipe)) == 2
@@ -396,6 +415,7 @@ def test_a_blocked_note_stops_with_its_first_line_and_a_retry_deletes_it(pipe):
     answer(pipe, "Retry")
     advance(pipe)
     assert not note.exists() and state(pipe)["seq"] == 2
+    assert "> the coder is blocked: The table does not exist." in brief(pipe)  # why it stopped reaches the new coder
 
 
 @pytest.mark.parametrize("make, why", [
@@ -416,11 +436,14 @@ def test_unusable_findings_stop_with_the_readers_reason(pipe, make, why):
     ("gone", "a session ended before its step was done"),
     ("blocked", "a session shows a dialog (an expired login?): look at its tab"),
     ("auth", "a session is blocked: auth: Login reached its time limit"),
+    ("shell", "a session ended before its step was done"),
 ])
 def test_a_gone_or_stuck_agent_stops(pipe, change, why):
     pane = state(pipe)["sessions"][0]["pane"]
     if change == "gone":
         pipe["world"].agents.pop(pane)
+    elif change == "shell":  # the agent exited and the pane is a bare shell
+        pipe["world"].agents[pane]["agent"] = "zsh"
     else:  # a host with a reason (herdr-core's hc status kind and msg) gives it
         pipe["world"].agents[pane].update(agent_status="blocked", reason=None if change == "blocked"
                                           else "auth: Login reached its time limit")
@@ -592,6 +615,10 @@ def test_every_new_step_starts_without_either_blocked_note_and_never_follows_a_l
     with launcher.launch_lock(runs.run_dir(pipe["card"])):
         pipeline.goto(r, state(pipe), "coder")
     assert not coder.is_symlink() and not reviewer.exists() and target.read_text() == "keep"
+    coder.symlink_to(coder.parent / "nowhere.txt")  # a dangling link is removed too
+    with launcher.launch_lock(runs.run_dir(pipe["card"])):
+        pipeline.goto(r, state(pipe), "coder")
+    assert not coder.is_symlink()
 
 
 def test_a_note_typed_for_one_task_does_not_reach_the_next_task(pipe):
