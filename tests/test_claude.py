@@ -44,17 +44,6 @@ def test_launch_args():
         "--model", "opus", "--permission-mode", "auto", "--settings", "/w/s.json"]
 
 
-def test_is_ours():
-    cwd = Path("/w/repo")
-    ok = {"agent": "claude", "name": "n", "foreground_cwd": "/w/repo/sub"}
-    assert claude.is_ours(ok, "n", cwd)
-    assert claude.is_ours({"agent": "claude", "name": "n", "cwd": "/w/repo"}, "n", cwd)
-    assert not claude.is_ours({**ok, "agent": "codex"}, "n", cwd)
-    assert not claude.is_ours({**ok, "name": "other"}, "n", cwd)
-    assert not claude.is_ours({**ok, "foreground_cwd": "/w/repo2"}, "n", cwd)
-    assert not claude.is_ours({"agent": "claude", "name": "n"}, "n", cwd)
-
-
 def test_ignore():
     assert claude.ignore("session-end", {"reason": "clear"})
     assert not claude.ignore("session-end", {"reason": "logout"})

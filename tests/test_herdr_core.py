@@ -4,6 +4,7 @@ import shlex
 
 import pytest
 
+import muster.config as config
 import muster.core as core
 import muster.hosts as hosts
 import muster.hosts.herdr_core as herdr_core
@@ -138,16 +139,43 @@ def test_open_tab_refuses_a_name_live_in_another_workspace(w):
         herdr_core.open_tab(path, path, "run", [], "run-x")
 
 
-def test_agent_maps_hc_status_to_herdrs_shape(w):
+@pytest.mark.parametrize("kind", config.KINDS)
+def test_agent_maps_hc_status_to_herdrs_shape(w, kind):
+    w.kind = kind
     path, a = w.hc_live(w.clone, "muster/7", "run-x", state="done")
     got = herdr_core.agent("run-x")
-    assert got["agent"] == "claude"
+    assert got["agent"] == kind
     assert got["agent_status"] == "done"
     assert got["workspace_id"] == path
     assert got["pane_id"] == "run-x"
     assert got["state_change_seq"] == w.hc[a]["status_ms"]
     w.hc[a]["status"]["state"] = "error"
     assert herdr_core.agent("run-x")["agent_status"] == "hc-error"
+
+
+def test_the_kind_is_found_anywhere_in_the_foreground_argv():
+    t = {"address": "t1", "name": "run-x", "status": {"app": "pi", "state": "idle"}, "labels": {}}
+    for argv in (["node", "/opt/homebrew/bin/pi", "-e", "/m/x.ts"], ["node", "/opt/homebrew/bin/srt", "--settings",
+                                                                     "/s.json", "--", "pi", "--model", "m"]):
+        assert herdr_core.shape({**t, "foreground": {"argv": argv}})["agent"] == "pi"
+    assert herdr_core.shape({**t, "foreground": {"argv": ["/bin/zsh", "-l"]}}) is None  # a status left after pi exited
+
+
+@pytest.mark.parametrize("argv, kind, agent", [
+    (["claude", "--model", "opus"], "claude", True),
+    (["/opt/homebrew/bin/codex", "-c", "x=1"], "codex", True),
+    (["node", "/opt/homebrew/bin/pi", "-e", "/m/pi_events.ts"], "pi", True),
+    (["bun", "/x/omp.js"], "omp", True),
+    (["node", "/opt/homebrew/bin/srt", "--settings", "x.json", "--", "pi", "--model", "m"], "pi", True),
+    (["vim", "pi"], "pi", False),
+    (["git", "log", "codex"], "codex", False),
+    (["ssh", "pi"], "pi", False),
+    (["less", "codex"], "codex", False),
+    (["node", "/x/server.js", "pi"], "pi", False),
+    ([], "pi", False),
+])
+def test_runs_names_the_agent_only_as_program_script_or_wrapped_command(argv, kind, agent):
+    assert hosts.runs(argv, kind) is agent
 
 
 def test_agent_is_none_for_a_shell_a_finished_terminal_a_stale_status_and_after_a_core_restart(w):
@@ -167,14 +195,14 @@ def test_agent_is_none_for_a_shell_a_finished_terminal_a_stale_status_and_after_
 def test_start_agent_types_env_and_claude_then_returns_when_ready(w):
     path = checkout(w)
     herdr_core.open_tab(path, path, "run", [], "run-x")
-    herdr_core.start_agent("run-x", "claude", "run-x", ["--model", "opus"], ["A=1"])
+    herdr_core.start_agent("run-x", "claude", "run-x", ["claude", "--model", "opus"], ["A=1"])
     assert w.typed == ["env A=1 claude --model opus"]
 
 
 def test_a_clean_start_types_env_minus_i_instead(w):
     path = checkout(w)
     herdr_core.open_tab(path, path, "run", [], "run-x")
-    herdr_core.start_agent("run-x", "claude", "run-x", ["--model", "opus"], ["A=1"], clean=True)
+    herdr_core.start_agent("run-x", "claude", "run-x", ["claude", "--model", "opus"], ["A=1"], clean=True)
     assert w.typed == [f"{hosts.clean_env(['A=1'])} claude --model opus"]
 
 
@@ -182,7 +210,7 @@ def test_start_agent_returns_at_a_trust_dialog(w):
     path = checkout(w)
     w.hc_start = "blocked"
     herdr_core.open_tab(path, path, "run", [], "run-x")
-    herdr_core.start_agent("run-x", "claude", "run-x", [], [])
+    herdr_core.start_agent("run-x", "claude", "run-x", ["claude"], [])
     assert herdr_core.agent("run-x")["agent_status"] == "blocked"
 
 
@@ -191,7 +219,7 @@ def test_start_agent_waits_for_a_booting_claude_without_typing(w):
     w.hc_late = 2
     address = herdr_core.open_tab(path, path, "run", [], "run-x")
     w.hc_claude(next(t["address"] for t in w.hc.values() if t["name"] == address), "idle")
-    herdr_core.start_agent("run-x", "claude", "run-x", [], [])
+    herdr_core.start_agent("run-x", "claude", "run-x", ["claude"], [])
     assert w.typed == []
 
 
@@ -200,7 +228,7 @@ def test_start_agent_types_nothing_into_a_pane_running_something_else(w):
     herdr_core.open_tab(path, path, "run", [], "run-x")
     next(t for t in w.hc.values() if t["name"] == "run-x")["foreground"] = {"argv": ["vim"], "pid": 1}
     with pytest.raises(core.CommandError):
-        herdr_core.start_agent("run-x", "claude", "run-x", [], [])
+        herdr_core.start_agent("run-x", "claude", "run-x", ["claude"], [])
     assert w.typed == []
 
 
@@ -210,7 +238,7 @@ def test_start_agent_times_out(w, monkeypatch):
     herdr_core.open_tab(path, path, "run", [], "run-x")
     jump(monkeypatch, 0, 121)
     with pytest.raises(core.CommandError):
-        herdr_core.start_agent("run-x", "claude", "run-x", [], [])
+        herdr_core.start_agent("run-x", "claude", "run-x", ["claude"], [])
 
 
 def test_prompt_delivers_with_turn_proof(w):
@@ -275,7 +303,9 @@ def test_a_missing_herdr_app_binary_runs_hidden(w, monkeypatch):
     assert "herdr.space" not in w.find("run-x")["labels"]
 
 
-def test_quiet_passes_an_idle_agent_and_the_spaces_shell(w):
+@pytest.mark.parametrize("kind", config.KINDS)
+def test_quiet_passes_an_idle_agent_and_the_spaces_shell(w, kind):
+    w.kind = kind
     path, _ = w.hc_live(w.clone, "muster/7", "run-x", state="done")
     herdr_core.space(path)
     seen = herdr_core.quiet(path)
@@ -436,7 +466,7 @@ def test_a_bare_shell_is_its_own_foreground_and_claude_gone_leaves_no_agent(w):
     stays but the foreground is the shell again."""
     path = checkout(w)
     herdr_core.open_tab(path, path, "run", [], "run-x")
-    herdr_core.start_agent("run-x", "claude", "run-x", [], [])
+    herdr_core.start_agent("run-x", "claude", "run-x", ["claude"], [])
     assert herdr_core.agent("run-x")["agent_status"] == "idle"
     next(t for t in w.hc.values() if t["name"] == "run-x")["foreground"] = None  # Claude exited, status left
     assert herdr_core.agent("run-x") is None

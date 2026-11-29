@@ -344,6 +344,7 @@ def complete_report(run, result):
 def relaunch(run, prepare_text):
     """Every launch step after the card and its subscription, safe to repeat: the run with its pane."""
     card, directory = run["card"], runs.run_dir(run["card"])
+    hook = [*core.hook_cmd(), "--card", card]
 
     def save(rec):
         run["launch"] = rec
@@ -352,7 +353,6 @@ def relaunch(run, prepare_text):
 
     def prepare(rec, git_dir):
         run.update(workspace=rec["workspace"], worktree=rec["path"], pane=rec["pane"])
-        hook = [*core.hook_cmd(), "--card", card]
         if run.get("role"):
             contract = role_prepare(run, rec["path"], git_dir)
             prompt = prepare_text.rstrip() + "\n" + role_footer(run, contract)
@@ -371,7 +371,7 @@ def relaunch(run, prepare_text):
             return f"run {card}"
         return None
 
-    run["state"] = launcher.ensure(run["launch"], save, directory, prepare, known)
+    run["state"] = launcher.ensure(run["launch"], save, directory, prepare, known, hook=hook)
     run["launched"] = True
     save(run["launch"])
     # The pane runs now: a failed comment must not block it. run.json holds the same links.

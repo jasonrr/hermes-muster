@@ -17,7 +17,7 @@ config_schema:
   operating_profile: {type: str, default: "", label: Operating profile, description: "The Hermes profile muster runs as. Empty = the profile it is enabled in. It checks the profile already running muster and never moves muster: any other name stops muster until it is cleared"}
   agent_kind: {type: str, default: claude, choices: [claude, codex, pi, omp], description: "Coding agent CLI for new runs: claude, codex, pi or omp. Each run keeps the kind it started with"}
   host: {type: str, default: herdr, choices: [herdr, orca, herdr-core], description: "Terminal host for new runs. Each run keeps the host it started on"}
-  agent_model: {type: str, default: opus, description: Model passed to the agent CLI}
+  agent_model: {type: str, default: "", description: "Model for the agent_kind CLI; empty = its own default (Claude Code: opus). A run on another kind (--agent) gets --model or that kind's own default"}
   branch_prefix: {type: str, default: "muster/", description: Issue branches are <prefix><number>}
   notify_platform: {type: str, default: telegram, choices: [telegram, slack]}
   notify_chat_id: {type: str, default: "", description: "Telegram: empty = DM the TELEGRAM_HOME_CHANNEL from $HERMES_HOME/.env. Slack: the channel id, required"}

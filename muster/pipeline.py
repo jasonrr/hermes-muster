@@ -288,6 +288,7 @@ def start_session(run, state, role, model, brief, out=None, label="run"):
 def ensure_sessions(run, state):
     """Bring every session whose prompt is not delivered to a delivered one. Safe to repeat; errors propagate."""
     card, directory = run["card"], runs.run_dir(run["card"])
+    hook = [*core.hook_cmd(), "--card", card]
 
     def save_rec(rec):  # rec is the same dict that sits in state["sessions"]
         run["launch"] = rec
@@ -304,7 +305,7 @@ def ensure_sessions(run, state):
         contract = roles.resolve(role_run)
         prompt = rec["brief"].rstrip() + "\n" + adhoc.role_footer(role_run, contract)
         (directory / "brief.md").write_text(prompt)  # the newest session's, for audit
-        settings = json.dumps(core.adapter().role_settings([*core.hook_cmd(), "--card", card], contract), indent=2)
+        settings = json.dumps(core.adapter().role_settings(hook, contract), indent=2)
         for file in (rec["settings"], directory / "settings.json"):  # events.muster_pages reads settings.json
             Path(file).write_text(settings)
         return prompt
@@ -312,7 +313,7 @@ def ensure_sessions(run, state):
     for rec in state["sessions"]:
         if (rec.get("prompt") or {}).get("state") in hosts.DELIVERED:
             continue
-        run["state"] = launcher.ensure(rec, save_rec, directory, prepare)
+        run["state"] = launcher.ensure(rec, save_rec, directory, prepare, hook=hook)
         run["launched"] = True
         save_rec(rec)
         if state["seq"] == 1:

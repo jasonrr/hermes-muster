@@ -9,6 +9,7 @@ from pathlib import Path
 
 import muster.core as core
 from muster.hosts.herdr_core import worktree_path
+from tests.fake_herdr import AGENTS
 from tests.fake_orca import OrcaWorld
 
 
@@ -46,11 +47,12 @@ class HcWorld(OrcaWorld):
     def hc_claude(self, address, state):
         """Claude running in a terminal's shell, reporting state."""
         t = self.hc[address]
+        app, argv, _ = AGENTS[self.kind]
         self.pid += 1
         self.seq += 1
-        self.procs[self.pid] = (t["pid"], "claude --model opus")
-        t.update(status={"app": "claude-code", "state": state}, status_ms=self.seq,
-                 foreground={"argv": ["claude", "--model", "opus"], "cwd": t["cwd"], "name": "2.1.328",
+        self.procs[self.pid] = (t["pid"], " ".join(argv))
+        t.update(status={"app": app, "state": state}, status_ms=self.seq,
+                 foreground={"argv": list(argv), "cwd": t["cwd"], "name": "2.1.328" if self.kind == "claude" else argv[0],
                              "pid": self.pid})
         self.booting[address] = self.hc_late
 
@@ -171,7 +173,7 @@ class HcWorld(OrcaWorld):
             if self.hc_send == "not_started":
                 return json.dumps({"started": False, "status": before, "turn": t["turn"]})
             self.seq += 1
-            t["status"] = {"app": "claude-code", "state": "working"}
+            t["status"] = {"app": AGENTS[self.kind][0], "state": "working"}
             t["status_ms"] = self.seq
             return json.dumps({"started": True, "status": before, "turn": t["turn"],
                                "wait": {"status": "working", "reason": "timeout", "ended": False,

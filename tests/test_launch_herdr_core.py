@@ -1,3 +1,5 @@
+import shlex
+
 import pytest
 
 import muster.config as config
@@ -6,7 +8,7 @@ import muster.hosts.herdr_core as herdr_core
 import muster.launcher as launcher
 from tests.fake_herdr_core import HcWorld
 from tests.test_herdr_core import calls, jump
-from tests.test_launch import ensure, last, new_rec
+from tests.test_launch import HOOK, ensure, last, new_rec
 
 STEPS = {
     "worktree": lambda argv: argv[:1] == ["git"] and argv[3:5] == ["worktree", "add"],
@@ -44,6 +46,16 @@ def test_a_fresh_launch_types_claude_then_delivers_the_brief(w):
     assert rec["pane"] == rec["name"]
     assert rec["workspace"] == rec["path"]
     assert "--permission-mode auto --settings" in w.typed[0]
+    assert w.submitted == [rec["text"]]
+
+
+@pytest.mark.parametrize("kind", config.KINDS)
+def test_each_kind_is_typed_with_its_env_and_found_anywhere_in_the_foreground(w, kind):
+    w.kind = kind
+    rec = new_rec(w, kind=kind)
+    assert ensure(w, rec) == "working"
+    adapter = core.adapter(kind)
+    assert shlex.split(w.typed[0]) == ["env", "GH_TOKEN=", *adapter.env(HOOK), *adapter.command("opus", HOOK, rec["settings"])]
     assert w.submitted == [rec["text"]]
 
 

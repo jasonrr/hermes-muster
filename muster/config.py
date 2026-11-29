@@ -18,7 +18,7 @@ DEFAULTS = {
     "operating_profile": "",  # "" → the profile Hermes resolves; else it must name that profile (core.operating_profile)
     "agent_kind": "claude",  # claude, codex, pi or omp (KINDS); a run keeps the kind it was planned with
     "host": "herdr",  # terminal host for new runs: herdr, orca or herdr-core (muster.hosts)
-    "agent_model": "opus",  # passed to the agent CLI
+    "agent_model": "",  # passed to the agent CLI; "" → its own default (Claude Code: opus)
     "branch_prefix": "muster/",  # issue branch = f"{branch_prefix}{number}"
     "notify_platform": "telegram",
     "notify_chat_id": "",  # "" → DM: TELEGRAM_HOME_CHANNEL from $HERMES_HOME/.env

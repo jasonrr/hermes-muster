@@ -21,9 +21,9 @@ shapes and fills only the fields it really has. A record made before this seam n
   none; raises core.CommandError when the host cannot tell (try again later). agent_status is idle, working,
   blocked or done; anything else is neither ready nor delivered. A host that can say why its agent waits adds
   "reason" (herdr-core: hc's status kind and msg, "auth: Login reached its time limit · Please run /login").
-- `start_agent(name, kind, pane, args, env, clean=False)`: start kind in the pane with args, returning once it is
-  ready or shows a dialog; raises core.CommandError otherwise (the caller then reads `agent(pane)` itself). clean (a
-  role run): kind starts with nothing inherited from the pane's shell but `clean_env`'s names, then env's pairs.
+- `start_agent(name, kind, pane, argv, env, clean=False)`: start the agent's whole command line (the adapter's
+  command, muster/<kind>.py) in the pane, returning once it is ready or shows a dialog; raises core.CommandError otherwise (the caller then reads `agent(pane)` itself). clean (a
+  role run): the agent starts with nothing inherited from the pane's shell but `clean_env`'s names, then env's pairs.
 - `prompt(pane, text) -> agent_status`: send one prompt; raises Blocked when refused before anything was sent,
   core.CommandError when delivery is unproven.
 - `quiet(workspace) -> list`: each pane's evidence, JSON-serialisable; raises NotReady when one is busy or unknown.
@@ -136,3 +136,20 @@ def under(shell, table):
 def program(command):
     """A command line's program name: `-/bin/zsh -l` -> zsh, `/usr/local/bin/claude --model x` -> claude."""
     return (command.split() or [""])[0].lstrip("-").rsplit("/", 1)[-1]
+
+
+INTERPRETERS = re.compile(r"node|bun|python[0-9.]*")  # programs that run an agent's script: `node …/bin/pi`
+
+
+def runs(argv, kind):
+    """True when a command is kind's agent: its program is kind (`claude …`, `/opt/homebrew/bin/codex …`); or its
+    program is an interpreter whose script is kind or a script named for it (`node /opt/homebrew/bin/pi`,
+    `bun …/omp.js`); or the word right after a literal `--` is kind (a wrapper: `node …/srt --settings x.json -- pi …`).
+    Any other word is an argument (`vim pi`, `ssh pi`, `git log codex`), never the agent."""
+    if not argv:
+        return False
+    if program(argv[0]) == kind:
+        return True
+    if INTERPRETERS.fullmatch(program(argv[0])) and len(argv) > 1 and program(argv[1]).split(".", 1)[0] == kind:
+        return True
+    return any(word == "--" and i + 1 < len(argv) and program(argv[i + 1]) == kind for i, word in enumerate(argv))

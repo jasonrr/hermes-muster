@@ -16,7 +16,7 @@ import shlex
 import time
 from pathlib import Path
 
-from .. import core
+from .. import config, core
 from . import (
     QUIET,
     READY,
@@ -27,6 +27,7 @@ from . import (
     helper,
     processes,
     program,
+    runs,
     under,
 )
 
@@ -226,14 +227,14 @@ def agent(target):
             "pane_id": pane_id, "workspace_id": workspace}
 
 
-def start_agent(name, kind, pane_id, args, env, clean=False):
-    """Type `export <env>; <kind> <args>` into the pane's shell, or `env -i … <kind> <args>` when clean (hosts.clean_env),
-    then wait until Claude is ready or shows a dialog (herdr's start contract)."""
+def start_agent(name, kind, pane_id, argv, env, clean=False):
+    """Type `export <env>; <argv>` into the pane's shell, or `env -i … <argv>` when clean (hosts.clean_env),
+    then wait until the agent is ready or shows a dialog (herdr's start contract)."""
     # ponytail: a crash after typing and before the agent shows (up to START_WAIT) leaves recovery typing the line
     # again, into Claude this time; it then reads busy and a person recovers. Check the shell's children first if
     # that ever happens.
     row = live(pane_id)
-    line = " ".join(shlex.quote(a) for a in [kind, *args])
+    line = " ".join(shlex.quote(a) for a in argv)
     if clean:
         line = clean_env(env) + " " + line
     elif env:
@@ -322,17 +323,18 @@ def quiet(workspace):
         raise NotReady(f"{path}: {len(rows)} terminals but {len(roots)} shells: a shell left the checkout")
     if len(roots) > len(rows):
         raise NotReady(f"{path}: {len(roots)} shells but {len(rows)} terminals: a shell from outside Orca is here")
-    kind, agents_running = core.adapter().KIND, 0
+    agents_running = 0
     for shell in roots:
         tree = under(shell, table)
         for _, depth, command in tree:
-            if depth == 1 and program(command) == kind:
+            # No record here: a workspace runs one run's agent, of whichever kind (hosts.runs: pi runs under node).
+            if depth == 1 and any(runs(command.split(), kind) for kind in config.KINDS):
                 agents_running += 1  # judged by Orca's state above
             elif not (depth == 1 and program(command) in QUIET) and not helper(command):
                 raise NotReady(f"{path}: {command[:80]} is running")
         seen.append([shell, [p for p, _, _ in tree]])
     if agents_running > len(showing):
-        raise NotReady(f"{path}: {agents_running} {kind} processes but Orca shows no state for "
+        raise NotReady(f"{path}: {agents_running} agent processes but Orca shows no state for "
                        f"{agents_running - len(showing)} of them")
     return seen
 

@@ -16,6 +16,7 @@ import muster.launcher as launcher
 import muster.progress as progress
 from tests.fake_herdr import World
 
+HOOK = ["muster", "hook", "--card", "t_card"]
 DESTRUCTIVE = ("reset", "clean", "stash", "checkout", "branch", "worktree remove", "push")
 
 
@@ -50,7 +51,7 @@ def ensure(w, rec, brief="Do the thing.\n", known=None):
         w.calls.append({"saved": copy.deepcopy(r)})
     save(rec)  # as both callers do: the record exists before ensure runs
     try:
-        return launcher.ensure(rec, save, w.dir, lambda r, g: brief, known)
+        return launcher.ensure(rec, save, w.dir, lambda r, g: brief, known, hook=HOOK)
     except Exception:
         save(rec)  # as both callers do on a failure; a crash (KeyboardInterrupt) saves nothing
         raise
@@ -335,6 +336,52 @@ def test_a_live_agent_of_this_launch_is_adopted_not_restarted(world):
     assert len(world.submitted) == 1
 
 
+def test_a_live_agent_of_another_kind_is_not_adopted(world):
+    path, _ = world.worktree(world.clone, "fix/x", owner="t_card")
+    workspace = world.worktrees[path]["workspace"]
+    world.live_agent(f"{workspace}:p1", workspace, "run-x", path)  # a claude: world.kind
+    with pytest.raises(launcher.LaunchFailure, match="runs claude named run-x, not codex named run-x"):
+        ensure(world, new_rec(world, kind="codex"))
+    assert herdr_calls(world, "agent", "start") == [] and world.submitted == []
+
+
+@pytest.mark.parametrize("kind", config.KINDS)
+def test_each_kind_starts_its_own_command_line_with_its_env_on_the_tab(world, kind):
+    world.kind = kind
+    rec = new_rec(world, kind=kind)
+    assert ensure(world, rec) == "working"
+    adapter = core.adapter(kind)
+    [start] = herdr_calls(world, "agent", "start")
+    assert start[start.index("--kind") + 1] == kind
+    assert start[start.index("--") + 1:] == adapter.command("opus", HOOK, rec["settings"])[1:]
+    [tab] = herdr_calls(world, "tab", "create")
+    assert [tab[i + 1] for i, a in enumerate(tab) if a == "--env"] == ["GH_TOKEN=", *adapter.env(HOOK)]
+    assert last(world)["kind"] == kind
+
+
+def test_a_record_names_the_configured_kind_and_one_from_before_kinds_starts_claude(world, monkeypatch):
+    monkeypatch.setitem(config.settings, "agent_kind", "pi")
+    assert new_rec(world)["kind"] == "pi"
+    monkeypatch.setitem(config.settings, "agent_kind", "claude")
+    rec = new_rec(world)
+    del rec["kind"]
+    assert ensure(world, rec) == "working"
+    [start] = herdr_calls(world, "agent", "start")
+    assert start[start.index("--kind") + 1] == "claude"
+
+
+def test_is_ours_matches_the_records_kind_name_and_checkout():
+    rec = {"kind": "codex", "name": "n", "path": "/w/repo"}
+    ok = {"agent": "codex", "name": "n", "foreground_cwd": "/w/repo/sub"}
+    assert launcher.is_ours(ok, rec)
+    assert launcher.is_ours({"agent": "codex", "name": "n", "cwd": "/w/repo"}, rec)
+    assert not launcher.is_ours({**ok, "agent": "claude"}, rec)
+    assert launcher.is_ours({**ok, "agent": "claude"}, {"name": "n", "path": "/w/repo"})  # no kind: claude's
+    assert not launcher.is_ours({**ok, "name": "other"}, rec)
+    assert not launcher.is_ours({**ok, "foreground_cwd": "/w/repo2"}, rec)
+    assert not launcher.is_ours({"agent": "codex", "name": "n"}, rec)
+
+
 def test_a_busy_live_agent_that_never_got_the_brief_is_not_prompted(world):
     path, _ = world.worktree(world.clone, "fix/x", owner="t_card")
     workspace = world.worktrees[path]["workspace"]
@@ -416,7 +463,7 @@ def test_a_missing_prompt_file_fails_the_launch_before_any_agent_starts(world, m
     rec = new_rec(world)
     save = world.saved.append
     with pytest.raises(FileNotFoundError):
-        launcher.ensure(rec, save, world.dir, lambda r, g: intake.brief("o/r", 1, False) + adhoc.footer(run))
+        launcher.ensure(rec, save, world.dir, lambda r, g: intake.brief("o/r", 1, False) + adhoc.footer(run), hook=HOOK)
     assert not herdr_calls(world, "agent", "start") and not herdr_calls(world, "agent", "prompt")
 
 

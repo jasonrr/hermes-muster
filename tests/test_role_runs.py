@@ -389,7 +389,7 @@ def test_a_clean_shell_that_never_starts_fails_the_start(monkeypatch):
     monkeypatch.setattr(herdr, "clock", lambda: next(now))
     monkeypatch.setattr(herdr, "sleep", lambda s: None)
     with pytest.raises(core.CommandError, match="clean shell did not start"):
-        herdr.start_agent("run-x", "claude", "w1:p1", [], ["A=1"], clean=True)
+        herdr.start_agent("run-x", "claude", "w1:p1", ["claude"], ["A=1"], clean=True)
     assert not [argv for argv in ran if argv[1:3] == ["agent", "start"]]
 
 
@@ -403,7 +403,7 @@ def herdr_with(monkeypatch, foreground):
 
 def test_a_clean_start_types_nothing_into_a_pane_whose_claude_is_already_booting(monkeypatch):
     ran = herdr_with(monkeypatch, {"process_info": {"foreground_processes": [{"argv": ["claude", "--model", "x"]}]}})
-    herdr.start_agent("run-x", "claude", "w1:p1", [], ["A=1"], clean=True)
+    herdr.start_agent("run-x", "claude", "w1:p1", ["claude"], ["A=1"], clean=True)
     assert [argv[1:3] for argv in ran if argv[1:3] != ["pane", "process-info"]] == [["agent", "start"]]
 
 
@@ -411,5 +411,5 @@ def test_a_clean_start_types_nothing_into_a_pane_whose_claude_is_already_booting
 def test_a_clean_start_refuses_a_pane_herdr_cannot_describe(monkeypatch, reply):
     ran = herdr_with(monkeypatch, reply)
     with pytest.raises(core.CommandError, match="cannot tell"):
-        herdr.start_agent("run-x", "claude", "w1:p1", [], ["A=1"], clean=True)
+        herdr.start_agent("run-x", "claude", "w1:p1", ["claude"], ["A=1"], clean=True)
     assert [argv for argv in ran if argv[1:3] != ["pane", "process-info"]] == []

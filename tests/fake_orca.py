@@ -6,7 +6,7 @@ from pathlib import Path
 
 import muster.core as core
 import muster.hosts.orca as orca
-from tests.fake_herdr import World
+from tests.fake_herdr import AGENTS, World
 
 
 def fail(argv, code):
@@ -70,9 +70,9 @@ class OrcaWorld(World):
     def claude(self, handle, state):
         t = self.terminals[handle]
         self.seq += 1
-        self.orca_agents[handle] = {"agentType": "claude", "state": state, "stateStartedAt": self.seq}
+        self.orca_agents[handle] = {"agentType": self.kind, "state": state, "stateStartedAt": self.seq}
         self.pid += 1
-        self.procs[self.pid] = (t["shell"], "claude --model opus")
+        self.procs[self.pid] = (t["shell"], " ".join(AGENTS[self.kind][1]))
         self.cwds[self.pid] = t["worktreePath"]
         t["agent_pid"] = self.pid
 

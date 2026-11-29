@@ -27,13 +27,14 @@ from . import (
     herdr,
     processes,
     program,
+    runs,
     under,
 )
 
 NAME = "herdr-core"
 LABEL = "muster.path"
 STATES = ("idle", "working", "blocked", "done")  # hc status.state values muster knows; any other is hc-<state>
-APPS = {"claude-code": "claude"}  # hc status.app -> the agent kind muster's adapter names (claude.KIND)
+APPS = {"claude-code": "claude"}  # hc status.app -> muster's agent kind; codex, pi and omp report their own names
 START_WAIT = 120   # s Claude may take to be ready (herdr's start --timeout 120000)
 WINDOW_WAIT = 30   # s a window muster opened may take to answer `herdr-app status`
 SEND_WAIT = "10"   # s `hc send --wait` waits on the turn before it checks in; `started: true` is proof either way
@@ -198,7 +199,7 @@ def shape(t):
     foreground is then the shell, not the agent). state_change_seq is hc's status_ms, which every status change
     moves and which holds still while idle (live check); hc has no completion seq."""
     fg = (t or {}).get("foreground") or {}
-    if t is None or app(t) is None or program((fg.get("argv") or [""])[0]) != app(t):
+    if t is None or app(t) is None or not runs(fg.get("argv") or [], app(t)):
         return None
     status = t["status"]
     state = status.get("state")
@@ -214,8 +215,8 @@ def agent(target):
     return shape(get(target))
 
 
-def start_agent(name, kind_, pane_id, args, env, clean=False):
-    """Type `env <env> <kind> <args>` into the pane's shell (the env is the agent's alone: it does not outlive it in
+def start_agent(name, kind_, pane_id, argv, env, clean=False):
+    """Type `env <env> <argv>` into the pane's shell (the env is the agent's alone: it does not outlive it in
     the visible shell), or `env -i …` when clean (hosts.clean_env; hc still detects it, checked 2026-11-28), then wait until hc shows the agent ready or at a
     dialog (herdr's start contract). A pane already running the agent (a crash after typing, Claude still booting
     with no status yet) gets nothing typed and is waited on; a pane running anything else raises."""
@@ -225,10 +226,10 @@ def start_agent(name, kind_, pane_id, args, env, clean=False):
     running = (t.get("foreground") or {}).get("argv") or []
     if running and program(running[0]) in SHELLS:
         running = []
-    if running and program(running[0]) != kind_:
+    if running and not runs(running, kind_):
         raise core.CommandError(f"herdr-core: {pane_id} already runs {' '.join(running)[:80]}; nothing typed")
     if not running:
-        line = " ".join(shlex.quote(a) for a in [kind_, *args])
+        line = " ".join(shlex.quote(a) for a in argv)
         if clean:
             line = clean_env(env) + " " + line
         elif env:
@@ -284,7 +285,7 @@ def quiet(workspace):
         # An agent's state counts only while it is the foreground: hc leaves a status after the agent exits.
         if shape(t) and shape(t)["agent_status"] not in READY:
             raise NotReady(f"terminal {address}: {app(t)} is {status.get('state')}")
-        if fg and program((fg.get("argv") or [""])[0]) not in QUIET | {app(t)}:
+        if fg and program((fg.get("argv") or [""])[0]) not in QUIET and not (app(t) and runs(fg.get("argv") or [], app(t))):
             raise NotReady(f"terminal {address} runs {' '.join(fg.get('argv') or [])[:80]}")
         screen = core.run(["hc", "read", address])
         seen.append([address, t.get("name"), app(t), status.get("state"), t.get("turn"), t.get("status_ms"),

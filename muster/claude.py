@@ -93,14 +93,6 @@ def env(hook_cmd: list[str]) -> list[str]:
     return []  # the hooks travel in the settings file
 
 
-def is_ours(agent: dict, name: str, cwd: Path) -> bool:
-    """The host's agent dict (herdr's shape) names this kind, this name, this cwd."""
-    if agent.get("agent") != KIND or agent.get("name") != name:
-        return False
-    where = agent.get("foreground_cwd") or agent.get("cwd") or ""
-    return where == str(cwd) or where.startswith(str(cwd) + "/")
-
-
 def ignore(event: str, payload: dict) -> bool:
     """A session-end with reason 'clear' is not an end; the agent keeps working."""
     return event == "session-end" and payload.get("reason") == "clear"

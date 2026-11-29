@@ -195,7 +195,8 @@ def relaunch(record, directory, at):
         return text
 
     at["step"] = "launch"
-    state = launcher.ensure(record["launch"], save, directory, prepare, intake_known(repo, number))
+    state = launcher.ensure(record["launch"], save, directory, prepare, intake_known(repo, number),
+                            hook=core.hook_cmd())
     at["step"] = "links"
     core.kanban("comment", card, f"{core.LINKS_PREFIX} " + json.dumps(links(record, record["launch"])))
     # Never fails the launch: what happened is one card comment and one log line.

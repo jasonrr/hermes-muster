@@ -1199,7 +1199,7 @@ def test_a_recover_keeps_the_host_check_flag(board, issue_run, monkeypatch):
     runs.flush()
     runs.flush()
     monkeypatch.setattr(launcher, "pull_requests", lambda repo, branch: [])
-    monkeypatch.setattr(launcher, "ensure", lambda rec, save, *rest: save(rec) or "working")
+    monkeypatch.setattr(launcher, "ensure", lambda rec, save, *rest, **kw: save(rec) or "working")
     monkeypatch.setattr(core, "kanban", lambda *args: "")
     intake.relaunch(record, issue_run["record"].parent, {})
     assert flag_of(issue_run) is True

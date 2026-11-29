@@ -107,7 +107,7 @@ def test_a_live_run_end_to_end(clone):
     time.sleep(2)
     assert snapshot() == first
 
-    herdr_core.start_agent(NAME, "claude", NAME, ["--model", "haiku"], [])
+    herdr_core.start_agent(NAME, "claude", NAME, ["claude", "--model", "haiku"], [])
     assert herdr_core.agent(NAME)["agent_status"] == "blocked"  # the untrusted checkout's trust dialog
     with pytest.raises(hosts.NotReady):
         herdr_core.quiet(PATH)

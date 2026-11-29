@@ -95,7 +95,7 @@ def run_of(card):
 def ours(launch):
     """The run's own agent in its pane, None when it is gone. Raises when herdr fails (try again later)."""
     agent = hosts.of(launch).agent(launch["pane"])
-    return agent if agent and core.adapter().is_ours(agent, launch["name"], Path(launch["path"])) else None
+    return agent if agent and launcher.is_ours(agent, launch) else None
 
 
 def live(repo, card=None):

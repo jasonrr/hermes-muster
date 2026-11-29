@@ -13,6 +13,15 @@ from pathlib import Path
 import muster.core as core
 import muster.launcher as launcher
 
+# Each agent kind as the hosts show it: hc's status.app, the foreground argv of a running agent, and one word its start
+# line always carries (the adapter's command, muster/<kind>.py). npm installs pi as a node script.
+AGENTS = {
+    "claude": ("claude-code", ["claude", "--model", "opus"], "--settings"),
+    "codex": ("codex", ["codex", "-c", "check_for_update_on_startup=false"], "--dangerously-bypass-hook-trust"),
+    "pi": ("pi", ["node", "/opt/homebrew/bin/pi", "-e", "/m/pi_events.ts"], "-e"),
+    "omp": ("omp", ["omp", "-e", "/m/pi_events.ts"], "-e"),
+}
+
 
 def fail(argv, code):
     raise core.CommandError(f"{' '.join(argv[:3])}: exit 1\n" + json.dumps({"error": {"code": code}}))
@@ -21,6 +30,7 @@ def fail(argv, code):
 class World:
     def __init__(self, tmp_path):
         self.tmp = tmp_path
+        self.kind = "claude"  # the kind every agent in this world runs (AGENTS)
         self.worktrees = {}  # path -> {branch, clone, workspace, git_dir}
         self.branches = {}   # (clone, branch) -> sha
         self.origin = "sha_main"
@@ -56,7 +66,7 @@ class World:
 
     def live_agent(self, pane, workspace, name, cwd, status="idle"):
         self.panes[pane] = workspace
-        self.agents[pane] = {"agent": "claude", "name": name, "agent_status": status, "pane_id": pane,
+        self.agents[pane] = {"agent": self.kind, "name": name, "agent_status": status, "pane_id": pane,
                              "workspace_id": workspace, "cwd": cwd, "state_change_seq": 1}
 
     def agent_by(self, target):
@@ -107,7 +117,7 @@ class World:
         if verb == ["pane", "list"]:
             workspace = argv[argv.index("--workspace") + 1]
             return json.dumps({"result": {"panes": [
-                {"pane_id": p, "workspace_id": w, **({"agent": "claude"} if p in self.agents else {})}
+                {"pane_id": p, "workspace_id": w, **({"agent": self.kind} if p in self.agents else {})}
                 for p, w in self.panes.items() if w == workspace]}})
         if verb == ["pane", "close"]:
             if argv[3] not in self.panes:
@@ -178,14 +188,16 @@ class World:
     def start_agent(self, argv):
         name, pane = argv[3], argv[argv.index("--pane") + 1]
         tail = argv[argv.index("--") + 1:]
-        # The two-phase protocol: start carries Claude's flags and never a task.
-        assert "--settings" in tail and tail.count("--permission-mode") == 1
+        # The two-phase protocol: start carries the agent's flags and never a task.
+        assert argv[argv.index("--kind") + 1] == self.kind and AGENTS[self.kind][2] in tail
+        if self.kind == "claude":
+            assert tail.count("--permission-mode") == 1
         if pane in self.agents:
             fail(argv, "pane_not_available")
         status = {"ready": "idle", "timeout-idle": "idle", "blocked": "blocked", "working": "working"}.get(self.start)
         if status:
             self.seq += 1
-            self.agents[pane] = {"agent": "claude", "name": name, "agent_status": status, "pane_id": pane,
+            self.agents[pane] = {"agent": self.kind, "name": name, "agent_status": status, "pane_id": pane,
                                  "workspace_id": self.panes[pane], "state_change_seq": self.seq,
                                  "cwd": next(p for p, w in self.worktrees.items() if w["workspace"] == self.panes[pane])}
         if self.start == "ready":

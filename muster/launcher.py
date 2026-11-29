@@ -1,6 +1,6 @@
 """launcher: the pane launch and its recovery, shared by the issue route (muster.intake) and the ad-hoc route
 (muster.adhoc). ensure() brings a launch record from wherever it stopped to a delivered first prompt: a trusted
-herdr worktree, a tab, a Claude started with no task, then the brief. A failed launch blocks its card as setup
+herdr worktree, a tab, the agent started with no task, then the brief. A failed launch blocks its card as setup
 trouble (report_failure), and `hermes muster recover` resumes it (recoverable).
 The host (muster.hosts) does each step; herdr's protocol is described below, orca's in muster.hosts.orca.
 """
@@ -67,6 +67,7 @@ def setup_trouble(step, error):
 #                                                   so a crash right after create still finds it)
 #   workspace, pane                                 once herdr returned them
 #   name, model, settings, env, tab                 the agent and its tab
+#   kind                                            the agent kind (config.KINDS), fixed at plan; none is claude's (core.kind_of)
 #   step                                            the side effect last begun: worktree|tab|agent|prompt|done
 #   phase                                           the step being checked, for a failure's words
 #   text, sha256                                    the exact startup prompt, fixed on first build
@@ -119,7 +120,7 @@ def base_of(clone, configured=None):
         return "main", f"origin/HEAD is unset and `git remote set-head origin -a` failed ({error}); launched from main"
 
 
-def plan(owner, repo, clone, branch, base, label, name, model, settings, tab, env=()):
+def plan(owner, repo, clone, branch, base, label, name, model, settings, tab, env=(), kind=None):
     """A new launch record. Nothing outside the caller's record changes."""
     if not AGENT_NAME.fullmatch(name):
         raise LaunchFailure("refused", f"agent name {name!r} is not [a-z][a-z0-9_-]{{0,31}}")
@@ -131,7 +132,8 @@ def plan(owner, repo, clone, branch, base, label, name, model, settings, tab, en
     return {"owner": owner, "repo": repo, "clone": str(clone), "branch": branch,
             "base": base, "path": worktree_path(clone, branch), "planned": worktree_path(clone, branch), "label": label, "name": name, "model": model,
             "settings": str(settings), "tab": tab, "env": list(env), "step": None, "workspace": None,
-            "pane": None, "prompt": None, "evidence": [], "host": config.settings["host"]}
+            "pane": None, "prompt": None, "evidence": [], "host": config.settings["host"],
+            "kind": kind or config.settings["agent_kind"]}
 
 
 def note(rec, what):
@@ -292,7 +294,7 @@ def take_worktree(rec, save, known):
     return git_dir
 
 
-def take_pane(rec, save):
+def take_pane(rec, save, env):
     host = hosts.of(rec)
     rec["phase"] = "tab"
     if rec.get("pane"):
@@ -317,23 +319,34 @@ def take_pane(rec, save):
     save(rec)
     # ponytail: a crash between this create and the save below leaves one empty shell tab behind.
     # A fresh shell tab, not the layout's own claude pane: its start races any scripted exit.
-    rec["pane"] = host.open_tab(rec["workspace"], rec["path"], rec["tab"], rec["env"], rec["name"])
+    rec["pane"] = host.open_tab(rec["workspace"], rec["path"], rec["tab"], env, rec["name"])
     save(rec)
 
 
+def is_ours(agent, rec):
+    """The host's agent dict (herdr's shape) is this record's: its kind, its name, in its checkout."""
+    if agent.get("agent") != core.kind_of(rec) or agent.get("name") != rec["name"]:
+        return False
+    where = agent.get("foreground_cwd") or agent.get("cwd") or ""
+    return where == rec["path"] or where.startswith(rec["path"] + "/")
+
+
 def check_agent(rec, agent):
-    if core.adapter().is_ours(agent, rec["name"], Path(rec["path"])):
+    if is_ours(agent, rec):
         return
-    if agent.get("agent") != core.adapter().KIND or agent.get("name") != rec["name"]:
+    kind = core.kind_of(rec)
+    if agent.get("agent") != kind or agent.get("name") != rec["name"]:
         raise LaunchFailure("refused", f"pane {rec['pane']} runs {agent.get('agent')} named {agent.get('name')}, "
-                                       f"not {core.adapter().KIND} named {rec['name']}")
+                                       f"not {kind} named {rec['name']}")
     cwd = agent.get("foreground_cwd") or agent.get("cwd") or ""
     raise LaunchFailure("refused", f"agent {rec['name']} runs in {cwd}, not in {rec['path']}")
 
 
-def take_agent(rec, save):
-    """A Claude in the pane, ready for its first prompt: started here with no task, or adopted."""
+def take_agent(rec, save, hook, env):
+    """The agent in the pane, ready for its first prompt: started here with no task, or adopted."""
     host = hosts.of(rec)
+    kind = core.kind_of(rec)
+    adapter = core.adapter(kind)
     rec["phase"] = "agent"
     agent = host.agent(rec["pane"])
     if agent is None:
@@ -343,15 +356,15 @@ def take_agent(rec, save):
         rec["step"] = "agent"
         save(rec)
         try:
-            host.start_agent(rec["name"], core.adapter().KIND, rec["pane"],
-                             core.adapter().launch_args(rec["model"], rec["settings"], rec.get("tools")), rec["env"],
+            host.start_agent(rec["name"], kind, rec["pane"],
+                             adapter.command(rec["model"], hook, rec["settings"], rec.get("tools")), env,
                              clean=rec.get("tools") is not None)
         except core.CommandError as error:
             note(rec, f"agent start: {error}")
             save(rec)
             agent = host.agent(rec["pane"])
             if agent is None:
-                raise LaunchFailure("start", f"Claude did not start in pane {rec['pane']}: "
+                raise LaunchFailure("start", f"{adapter.NAME} did not start in pane {rec['pane']}: "
                                                  f"{' '.join(str(error).split())}") from None
         else:
             agent = host.agent(rec["pane"])
@@ -364,9 +377,9 @@ def take_agent(rec, save):
     if status in READY:
         return agent
     if status == "blocked":
-        raise LaunchFailure("readiness", f"Claude in pane {rec['pane']} shows a dialog before its first prompt. "
+        raise LaunchFailure("readiness", f"{adapter.NAME} in pane {rec['pane']} shows a dialog before its first prompt. "
                                          f"Answer it in the pane, then recover")
-    raise LaunchFailure("busy", f"Claude in pane {rec['pane']} is {status}, not ready, and this launch has not sent "
+    raise LaunchFailure("busy", f"{adapter.NAME} in pane {rec['pane']} is {status}, not ready, and this launch has not sent "
                                 f"its prompt. Check the pane, then recover")
 
 
@@ -385,6 +398,7 @@ def delivered(rec, directory):
 
 
 def send_prompt(rec, save, directory, agent):
+    name = core.adapter(core.kind_of(rec)).NAME
     rec["phase"] = "prompt"
     prompt = rec.get("prompt") or {}
     if prompt.get("state") in ("sending", "unknown"):
@@ -397,7 +411,7 @@ def send_prompt(rec, save, directory, agent):
         if not rec.get("resend"):
             rec["prompt"] = {**prompt, "state": "unknown"}
             save(rec)
-            raise LaunchFailure("delivery-unknown", f"the brief may or may not have reached Claude in pane {rec['pane']}. "
+            raise LaunchFailure("delivery-unknown", f"the brief may or may not have reached {name} in pane {rec['pane']}. "
                                                     f"Look at the pane: if it shows no brief, recover with --resend")
         note(rec, "resending: a person chose --resend")
     rec.pop("resend", None)
@@ -413,7 +427,7 @@ def send_prompt(rec, save, directory, agent):
         note(rec, f"agent prompt: {error}")
         rec["prompt"] = {**rec["prompt"], "state": "not-sent"}
         save(rec)
-        raise LaunchFailure("readiness", f"Claude in pane {rec['pane']} showed a dialog, so its brief was not sent. "
+        raise LaunchFailure("readiness", f"{name} in pane {rec['pane']} showed a dialog, so its brief was not sent. "
                                          f"Answer it in the pane, then recover") from None
     except core.CommandError as error:
         note(rec, f"agent prompt: {error}")
@@ -421,7 +435,7 @@ def send_prompt(rec, save, directory, agent):
         if not state:
             rec["prompt"] = {**rec["prompt"], "state": "unknown"}
             save(rec)
-            raise LaunchFailure("delivery-unknown", f"{host.NAME} could not confirm the brief reached Claude in pane "
+            raise LaunchFailure("delivery-unknown", f"{host.NAME} could not confirm the brief reached {name} in pane "
                                                     f"{rec['pane']} ({' '.join(str(error).split())[:200]}). Look at the "
                                                     f"pane: if it shows no brief, recover with --resend") from None
     rec["prompt"] = {**rec["prompt"], "state": state}
@@ -433,12 +447,14 @@ def reuse_note(reused):
     return "\n\n" + config.prompt("reused-worktree", commits=reused["commits"], uncommitted=reused["uncommitted"]) + "\n"
 
 
-def ensure(rec, save, directory, prepare, known=None):
+def ensure(rec, save, directory, prepare, known=None, *, hook):
     """Bring a launch from wherever its record stops to a delivered first prompt. Returns the prompt's state
     (working, blocked or done). Raises LaunchFailure, CommandError or OSError; every step is safe to repeat.
 
     prepare(rec, git_dir) writes the caller's files and returns the brief; it runs until the prompt is fixed.
     known(git_dir) names an earlier owner this caller accepts for a checkout without our marker, or None.
+    hook: the argv every muster hook of this pane runs; the adapter puts it on the agent's command line or in its env
+    pairs.
     """
     from . import progress  # progress imports core
 
@@ -446,8 +462,9 @@ def ensure(rec, save, directory, prepare, known=None):
     if state in DELIVERED:
         progress.launched(rec["owner"], directory, rec.get("sha256"), again=True)  # a crash may have come before the first
         return state
+    env = [*rec["env"], *core.adapter(core.kind_of(rec)).env(hook)]  # the pane's pairs, then the kind's own
     git_dir = take_worktree(rec, save, known)
-    take_pane(rec, save)
+    take_pane(rec, save, env)
     text = prepare(rec, git_dir)  # rewrites the caller's files (links name the pane) every attempt
     if not rec.get("text"):  # fixed once: a retry sends, and checks evidence against, the same bytes
         rec["text"] = startup_prompt(text + (reuse_note(rec["reused"]) if rec.get("reused") else ""))
@@ -458,12 +475,12 @@ def ensure(rec, save, directory, prepare, known=None):
         if agent:
             check_agent(rec, agent)
         elif rec.get("resend"):
-            agent = take_agent(rec, save)
+            agent = take_agent(rec, save, hook, env)
         else:
             raise LaunchFailure("delivery-unknown", f"pane {rec['pane']} has no agent, and the brief may have been "
                                                     f"sent before. Look at the pane, then recover with --resend")
     else:
-        agent = take_agent(rec, save)
+        agent = take_agent(rec, save, hook, env)
     state = send_prompt(rec, save, directory, agent)
     rec["step"] = "done"
     save(rec)
