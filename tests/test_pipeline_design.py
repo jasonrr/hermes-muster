@@ -45,6 +45,10 @@ def env(board, clone, srt, tmp_path, monkeypatch):
             if p["origin"] is None:
                 raise core.CommandError("git -C x: exit 128\nfatal: path does not exist")
             return p["origin"]
+        if argv[:2] == ["git", "-C"] and argv[3:5] == ["cat-file", "-e"]:
+            if not p.get("plan_on_base"):
+                raise core.CommandError("git -C x: exit 128\nfatal: path does not exist")
+            return ""
         if argv[0] == "git" and argv[-4:] == ["diff", "--cached", "--name-only", "-z"]:
             return "".join(f + "\0" for f in p["staged"])
         if argv[0] == "git" and argv[-2:] == ["reset", "-q"]:
@@ -210,6 +214,13 @@ def test_a_design_that_differs_from_the_one_on_the_base_is_refused(env):
     assert not calls(env["board"], "create")
     env["origin"] = DESIGN
     assert launch(env)["pipeline"] is True
+
+
+def test_a_plan_of_that_name_already_on_the_base_is_refused(env):
+    env["plan_on_base"] = True
+    with pytest.raises(core.LaunchError, match=f"docs/plans/{NAME} is already on origin/main: use --plan with it"):
+        launch(env)
+    assert not calls(env["board"], "create")
 
 
 def test_a_design_launches_a_planner(dz):
@@ -424,6 +435,38 @@ def test_skip_at_the_plan_review_commits_the_plan_and_runs_the_tasks_to_a_draft(
     advance(dz)
     assert dz["board"]["cards"][dz["card"]] == "blocked" and state(dz)["step"] == "finished"
     assert "with the plan review skipped, so the pull request stays a draft" in block_text(dz["board"], dz["card"])
+
+
+def test_a_skip_at_the_plan_review_survives_a_crash_and_a_failed_publish(dz, monkeypatch):
+    stuck_in_plan_review(dz)
+    s = state(dz)
+    s.update(plan_skipped=True, request=None, why=None, decision=None)  # the crash: after answered, before the accept
+    pipeline.save(dz["card"], s)
+    pipeline.events.close_wait(runs.run_dir(dz["card"]), "pipeline")  # as answered did
+    accept, failing = publish.publish, {"on": True}
+
+    def flaky(run, message=None, draft=False, pr_body=None):
+        if failing["on"]:
+            raise core.CommandError("git push: exit 1\nrejected")
+        return accept(run, message, draft, pr_body)
+    monkeypatch.setattr(publish, "publish", flaky)
+    advance(dz)  # the accept is repeated, not the review: no planner round
+    s = state(dz)
+    assert s["step"] == "plan-review" and s["plan_rounds"] == 0 and "publishing failed" in s["why"]
+    failing["on"] = False
+    sessions = [r["tab"] for r in s["sessions"]]
+    answer(dz, "Retry")
+    advance(dz)
+    s = state(dz)
+    assert s["step"] == "coder" and [c["message"] for c in dz["commits"]] == ["plan: 2026-11-28-x"]
+    assert sessions == ["plan-ambiguity", "plan-adversary"]  # Retry started no second pair of reviewers
+
+
+def test_the_skip_button_says_what_it_does_in_each_plan_step(dz):
+    stuck_in_plan_review(dz)
+    [req] = requests(dz)
+    assert "Accept the plan as written" in req["questions"][0]["options"][1]["description"]
+    assert "ends the run" in pipeline.SKIP_SAYS["plan"] and "set aside as a patch" in pipeline.SKIP_SAYS[None]
 
 
 def test_retry_at_the_plan_review_without_feedback_restarts_the_reviewers(dz):

@@ -431,6 +431,12 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
         if published is not None and published != design_text:
             raise core.LaunchError(f"docs/decisions/{design_name} on origin/{base} differs from the file given: "
                                    f"push the approved version first")
+        try:  # a plan of that name already there: the planner's file would collide with it
+            core.run(["git", "-C", str(clone), "cat-file", "-e", f"origin/{base}:docs/plans/{design_name}"])
+        except core.CommandError:
+            pass
+        else:
+            raise core.LaunchError(f"docs/plans/{design_name} is already on origin/{base}: use --plan with it")
     # Every input is checked before the card: the plan refuses a bad branch or agent name.
     name = launcher.agent_name("run", f"{repo.split('/', 1)[1]}-{branch.split('/', 1)[1]}")  # one branch, two repos
     rec = launcher.plan(None, repo, clone, branch, base, title[:40], name,

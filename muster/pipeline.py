@@ -23,6 +23,12 @@ BRANCH_STEPS = ("branch-review", "branch-fix", "branch-rereview")
 QUESTION_HEADER = "Pipeline"
 CHOICES = ["Retry", "Skip", "Stop the pipeline"]
 OUTCOMES = {"skip": "Skipped", "stop": "Stopped", "retry": "Retrying", "note": "Retrying with your note"}
+SKIP_SAYS = {  # what Skip does differs in the two plan steps (skip)
+    None: "Leave this unticked and go on; this step's uncommitted changes are set aside as a patch in the run's "
+          "folder. The pull request stays a draft.",
+    "plan": "There is no plan to go on with: this ends the run, as Stop does.",
+    "plan-review": "Accept the plan as written and build it. The pull request stays a draft.",
+}
 FINDINGS_MAX = 64 * 1024  # bytes of a findings file muster will read
 FINDINGS_KEPT = 50  # findings kept from one file
 PLAN_MAX = 256 * 1024  # bytes of a plan file muster will read
@@ -533,6 +539,8 @@ def plan_step(run, state):
 def plan_review_step(run, state):
     if (reason := adhoc.blocked_reason(contract(run, "reviewer"))) is not None:
         return stop(run, state, f"the reviewer is blocked: {reason}")
+    if state.get("plan_skipped"):  # the human accepted it: a crash or a stop after their Skip must not un-accept it
+        return accept_plan(run, state, [])
     found, why = lens_findings(PLAN_LENSES, state["sessions"])
     if why:
         return stop(run, state, why)
@@ -855,9 +863,7 @@ def stop(run, state, why):
             questions=[{"text": text, "header": QUESTION_HEADER, "multi": False, "options": [
                 {"label": "Retry",
                  "description": "Run this step again in a fresh session. Type a note instead to retry with it."},
-                {"label": "Skip",
-                 "description": "Leave this unticked and go on; this step's uncommitted changes are set aside as a "
-                                "patch in the run's folder. The pull request stays a draft."},
+                {"label": "Skip", "description": SKIP_SAYS.get(state["step"], SKIP_SAYS[None])},
                 {"label": "Stop the pipeline", "description": "End the run here. The pull request stays a draft."}]}],
             choices=[CHOICES])
     state["request"] = req["id"]
@@ -965,6 +971,9 @@ def retry(run, state):
     decision = state["decision"]
     state["note"] = None if kind(decision) == "retry" else adhoc.said(decision, 2000)
     step = state["step"]
+    if step == "plan-review" and state.get("plan_skipped"):  # only the accept is repeated, never the review
+        answered(run, state)
+        return accept_plan(run, state, [])
     if step in ("review", "plan-review") and state["feedback"]:  # the round limit hit from a review: a writer fixes
         step = "coder" if step == "review" else "plan"
     if step == "coder":
