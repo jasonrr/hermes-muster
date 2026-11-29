@@ -107,6 +107,8 @@ def deliver(run, entry):
     ledger = events.status(card)
     if ledger == "archived":
         return None
+    if run.get("pipeline") and ledger != "done" and event in ("stop", "idle", "session-end"):
+        return None  # the flush advances a pipeline run (pipeline.advance)
     if event == "proposal":
         events.post_proposal(card, entry["proposal"])
         return None  # a comment is no notifier event: nothing to ack
@@ -364,11 +366,14 @@ def relaunch(run, prepare_text):
     return run
 
 
-def launch_run(clone, branch, title, brief, base=None, model=None, role=None, verify=None):
+def launch_run(clone, branch, title, brief, base=None, model=None, role=None, verify=None, plan=None):
     """Register the run (card, run.json, subscription), then open its pane. Returns run.json's content.
 
+    plan: a plan file run as a pipeline (muster.pipeline) instead of a brief: a walled coder, the plan's first task.
     Raises LaunchError. After the card exists, a failed step blocks it, which pings the human and wakes the agent.
     """
+    from . import pipeline  # lazy: pipeline imports adhoc lazily too
+
     clone = Path(clone).expanduser().resolve()
     if not BRANCH.fullmatch(branch):
         raise core.LaunchError(f"branch {branch!r} is not <feat|fix|chore|deps>/<name>")
@@ -376,6 +381,10 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
         raise core.LaunchError("the title is empty")
     if role == "reviewer":
         raise core.LaunchError("--role reviewer runs only inside a pipeline (--plan)")
+    if plan:
+        plan_text = (clone / Path(plan).expanduser()).read_text()
+        tasks = pipeline.parse(plan_text)  # a refused plan creates nothing
+        role, verify, model = "coder", tasks[0]["verify"], tasks[0]["model"]
     if role:
         contract = roles.get(role)  # raises before any card, like a bad branch
         if contract["done"] == "verify" and not (verify or "").strip():
@@ -387,7 +396,7 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
                                    f"(docs/setup.md#roles)")
     elif verify:
         raise core.LaunchError("--verify needs --role")
-    text = Path(brief).read_text()
+    text = pipeline.coder_brief(tasks[0]) if plan else Path(brief).read_text()
     if not text.strip():
         raise core.LaunchError(f"the brief {brief} is empty")
     origin = core.run(["git", "-C", str(clone), "remote", "get-url", "origin"]).strip()
@@ -399,10 +408,10 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
     base, why = launcher.base_of(clone, base or configured)
     # Every input is checked before the card: the plan refuses a bad branch or agent name.
     name = launcher.agent_name("run", f"{repo.split('/', 1)[1]}-{branch.split('/', 1)[1]}")  # one branch, two repos
-    plan = launcher.plan(None, repo, clone, branch, base, title[:40], name,
-                     model or config.settings["agent_model"], "", "run", launcher.pane_env())
+    rec = launcher.plan(None, repo, clone, branch, base, title[:40], name,
+                        model or config.settings["agent_model"], "", "run", launcher.pane_env())
     if why:
-        launcher.note(plan, why)
+        launcher.note(rec, why)
     runs.runs_dir().mkdir(parents=True, exist_ok=True)
     with open(runs.runs_dir() / "launch.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # hermes' idempotency check is not atomic
@@ -415,12 +424,16 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
         if task["created_at"] < before or (directory / "run.json").exists():
             raise core.LaunchError(f"{repo} {branch} already has run {card} ({task.get('status')}); "
                                    f"use a new branch, or `{config.muster_name()} recover {card}`")
-        plan.update(owner=card, settings=str(directory / "settings.json"))
+        rec.update(owner=card, settings=str(directory / "settings.json"))
         run = {"card": card, "repo": repo, "clone": str(clone), "branch": branch, "base": base, "title": title,
-               "launch": plan}
+               "launch": rec}
         if role:
-            plan.update(tools=list(roles.get(role)["tools"]), env=role_env(card))
+            rec.update(tools=list(roles.get(role)["tools"]), env=role_env(card))
             run.update(role=role, verify=verify)
+        if plan:  # before run.json, the commit point: a pipeline run never exists without its state
+            run["pipeline"] = True
+            pipeline.save(card, pipeline.new_state(tasks))
+            (directory / "plan.md").write_text(plan_text)  # audit copy
         core.save_json(directory / "run.json", run)
         (directory / "caller-brief.md").write_text(text)  # what a recover rebuilds the brief from
     step = "subscribe"
@@ -429,7 +442,11 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
             launcher.topic(card, repo, title, branch=branch)  # never raises; the subscription names the topic
             core.subscribe(card, card)
             step = "launch"
-            run = relaunch(run, text)
+            if plan:
+                pipeline.begin(run, pipeline.load(card))
+                run = runs.load(card)
+            else:
+                run = relaunch(run, text)
     except BaseException as error:  # a killed launch (Ctrl-C, a caller's timeout) still blocks its card
         step = run["launch"].get("phase") or step if step == "launch" else step
         reason = f"launch failed at {step}: {' '.join(str(error).split()) or type(error).__name__}"
@@ -444,11 +461,19 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
 
 
 def launch(args):
+    plan = getattr(args, "plan", None)
+    why = ("give --brief or --plan, not both" if args.brief and plan
+           else "--brief or --plan is required" if not (args.brief or plan)
+           else "--plan takes no --role, --verify or --model: the plan names them"
+           if plan and (getattr(args, "role", None) or getattr(args, "verify", None) or args.model) else None)
+    if why:
+        print(f"muster launch: {why}", file=sys.stderr)
+        return 1
     core.prepare_env()
     config.require()
     try:
         run = launch_run(args.cwd, args.branch, args.title, args.brief, args.base,
-                         args.model, getattr(args, "role", None), getattr(args, "verify", None))
+                         args.model, getattr(args, "role", None), getattr(args, "verify", None), plan)
     except runs.ERRORS as error:
         print(f"muster launch: {' '.join(str(error).split())}", file=sys.stderr)
         return 1
@@ -475,6 +500,16 @@ def recover(card, resend=False, adopt=False):
             run = runs.load(card)
             step = "card"
             status = launcher.recoverable(card)
+            if run.get("pipeline"):
+                from . import pipeline  # lazy: pipeline imports adhoc lazily too
+
+                step = "launch"  # a launch that failed before its first session: launched is false, the flush waits
+                pipeline.begin(run, pipeline.load(card))
+                pipeline.ensure_sessions(run, pipeline.load(card))
+                if status == "blocked":
+                    core.kanban("unblock", card)
+                print(json.dumps({"card": card, "state": "resumed; the flush advances the pipeline"}))
+                return 0
             if "launch" not in run:
                 # A run from before launch records: what it delivered is not recorded. Only a person may
                 # adopt it, and a live agent in its pane then counts as an unknown delivery. Such a run was

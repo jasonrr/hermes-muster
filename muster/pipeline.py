@@ -1,12 +1,18 @@
-"""pipeline: everything the controller reads that an agent or a person wrote (a plan, a findings file) and writes
-for one (briefs, the pull request body, comments), as pure functions: no host, no Hermes."""
+"""pipeline: a plan run as walled sessions, one task at a time. The pure part reads what an agent or a person wrote
+(a plan, a findings file) and writes for one (briefs, the pull request body, comments); the controller part keeps
+pipeline.json and the sessions, and the flush calls advance() once a minute.
 
+Locking: every caller of begin, start_session, ensure_sessions and close_sessions holds launcher.launch_lock of the
+run's folder (one launch or recover of a record at a time); those four never take it themselves."""
+
+import contextlib
 import json
 import os
 import re
 import stat
+from pathlib import Path
 
-from . import core
+from . import core, events, hosts, launcher, publish, roles, runs
 
 MODELS = ("haiku", "sonnet", "opus")
 MAX_ROUNDS = 3
@@ -164,3 +170,138 @@ def checklist(tasks):
 def comment(title, findings):
     body = "\n".join(_line(f) for f in findings).replace("`", "'")
     return f"{title}\n\n" + (f"```text\n{body}\n```" if findings else "No findings.")
+
+
+def path(card):
+    return runs.run_dir(card) / "pipeline.json"
+
+
+def load(card):
+    return json.loads(path(card).read_text())
+
+
+def save(card, state):
+    core.save_json(path(card), state)
+
+
+def new_state(tasks):
+    return {"tasks": [{**t, "state": "pending", "rounds": 0, "base": None, "p3": []} for t in tasks],
+            "at": 0, "step": "coder", "sessions": [], "seq": 0, "feedback": None, "note": None, "request": None,
+            "why": None, "decision": None, "idle_since": None, "rereview_base": None, "lenses": [],
+            "branch_fixed": False, "branch_skipped": False, "pr": None}
+
+
+def start_session(run, state, role, model, brief, out=None, label="run"):
+    """A new session record, saved before anything starts, then launched. Returns the record."""
+    from . import adhoc  # lazy: adhoc imports pipeline lazily too
+
+    card, directory = run["card"], runs.run_dir(run["card"])
+    state["seq"] += 1
+    # Unique per live session: two sessions of one run share its workspace.
+    name = launcher.agent_name("run", f"{run['repo'].split('/', 1)[1]}-{run['branch'].split('/', 1)[1]}-s{state['seq']}")
+    rec = launcher.plan(card, run["repo"], run["clone"], run["branch"], run["base"], run["title"][:40], name, model,
+                        directory / f"settings-{state['seq']}.json", label, adhoc.role_env(card))
+    rec.update(tools=list(roles.get(role)["tools"]), role=role, out=out, brief=brief)
+    if run.get("worktree"):  # a later session reuses the run's checkout
+        rec.update(path=run["worktree"], planned=run["worktree"], workspace=run.get("workspace"))
+    state["sessions"].append(rec)
+    save(card, state)
+    ensure_sessions(run, state)
+    return rec
+
+
+def ensure_sessions(run, state):
+    """Bring every session whose prompt is not delivered to a delivered one. Safe to repeat; errors propagate."""
+    from . import adhoc  # lazy: adhoc imports pipeline lazily too
+
+    card, directory = run["card"], runs.run_dir(run["card"])
+
+    def save_rec(rec):  # rec is the same dict that sits in state["sessions"]
+        run["launch"] = rec
+        run.update(workspace=rec["workspace"], worktree=rec["path"], pane=rec["pane"])
+        core.save_json(directory / "run.json", run)
+        save(card, state)
+
+    def prepare(rec, git_dir):
+        run.update(workspace=rec["workspace"], worktree=rec["path"], pane=rec["pane"])
+        adhoc.role_prepare(run, rec["path"], git_dir)  # records where git lives, runs the repo's prepare, once
+        role_run = {**run, "role": rec["role"]}
+        contract = roles.resolve(role_run)
+        prompt = rec["brief"].rstrip() + "\n" + adhoc.role_footer(role_run, contract)
+        (directory / "brief.md").write_text(prompt)  # the newest session's, for audit
+        settings = json.dumps(core.adapter().role_settings([*core.hook_cmd(), "--card", card], contract), indent=2)
+        for file in (rec["settings"], directory / "settings.json"):  # events.muster_pages reads settings.json
+            Path(file).write_text(settings)
+        return prompt
+
+    for rec in state["sessions"]:
+        if (rec.get("prompt") or {}).get("state") in hosts.DELIVERED:
+            continue
+        run["state"] = launcher.ensure(rec, save_rec, directory, prepare)
+        run["launched"] = True
+        save_rec(rec)
+        if state["seq"] == 1:
+            # The pane runs now: a failed comment must not block it. run.json holds the same links.
+            try:
+                core.kanban("comment", card, f"{core.LINKS_PREFIX} " + json.dumps(
+                    {**{k: run[k] for k in ("card", "repo", "branch", "pane", "workspace", "worktree")},
+                     "host": rec.get("host") or "herdr"}))
+            except runs.ERRORS as error:
+                runs.log(f"{card} launch: links comment failed: {error}")
+
+
+def close_sessions(run, state):
+    """Close every session's tab. A tab that will not close must not stop the pipeline."""
+    for rec in state["sessions"]:
+        if rec.get("pane"):
+            try:
+                hosts.of(rec).close_tab(rec["pane"])
+            except core.CommandError as error:
+                runs.log(f"{run['card']} pipeline: could not close pane {rec['pane']}: {error}")
+    state["sessions"] = []
+    save(run["card"], state)
+
+
+def lens_text(run):
+    """docs/review-lenses.md at origin/<base>, never the worktree's copy: the coder could have edited that."""
+    try:
+        text = core.run([*publish.git_of(run), "show", f"origin/{run['base']}:docs/review-lenses.md"],
+                        env=publish.repo_only_env())
+    except core.CommandError:  # the repo has none
+        return "\n".join(f"- {name}: {charter}" for name, charter in DEFAULT_LENSES)
+    return text[:8000]
+
+
+def begin(run, state):
+    """Start what the current step needs and state["sessions"] lacks: the only place sessions start, so calling it
+    again repairs a crash between "step saved" and "session started"."""
+    if state["sessions"]:
+        return
+    step, directory = state["step"], runs.run_dir(run["card"])
+    if step == "coder":
+        task = state["tasks"][state["at"]]
+        start_session(run, state, "coder", task["model"], coder_brief(task, state["feedback"], state["note"]),
+                      label=f"t{task['n']}-coder")
+    elif step == "review":
+        task = state["tasks"][state["at"]]
+        out = directory / "scratch" / "findings.json"
+        out.unlink(missing_ok=True)
+        start_session(run, state, "reviewer", roles.reviewer_model(run["repo"]),
+                      reviewer_brief(task, task["base"], str(out), lens_text(run), state["note"]), out=str(out),
+                      label=f"t{task['n']}-reviewer")
+
+
+def advance(run):
+    """One flush's work for one pipeline run."""
+    card, directory = run["card"], runs.run_dir(run["card"])
+    if not run.get("launched"):  # the launch command is still at work, or failed and blocked the card
+        return
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(launcher.launch_lock(directory))
+        except launcher.LaunchFailure:  # busy: a launch, recover or earlier flush holds it; the next flush tries
+            return
+        state = load(card)
+        if state["step"] in ("finished", "stopped") or events.status(card) != "ready":
+            return
+        ensure_sessions(run, state)

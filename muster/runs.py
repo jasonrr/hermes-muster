@@ -196,7 +196,7 @@ def closed(card):
 
 
 def flush(args=None):
-    from . import adhoc  # lazy: adhoc imports runs at module level
+    from . import adhoc, pipeline  # lazy: both import runs at module level
 
     core.prepare_env()
     runs_dir().mkdir(parents=True, exist_ok=True)
@@ -215,7 +215,11 @@ def flush(args=None):
                 if load(card).get("closed") and not pending(card):
                     continue
                 drain(card)
-                adhoc.reconcile(load(card))
+                current = load(card)
+                if current.get("pipeline"):
+                    pipeline.advance(current)
+                else:
+                    adhoc.reconcile(current)
                 drain(card)
                 if closed(card):
                     with launcher.launch_lock(directory):  # relaunch saves run.json under it; busy: the next flush

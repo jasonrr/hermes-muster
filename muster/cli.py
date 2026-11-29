@@ -28,8 +28,11 @@ def setup(parser):
     p.add_argument("--resend", action="store_true")
     p.add_argument("--adopt", action="store_true")
     p = sub.add_parser("launch", help="ad-hoc coding run (no issue)")
-    for flag in ("--cwd", "--branch", "--title", "--brief"):
+    for flag in ("--cwd", "--branch", "--title"):
         p.add_argument(flag, required=True)
+    p.add_argument("--brief", default=None)
+    p.add_argument("--plan", default=None,
+                   help="run a forge-format plan file as a pipeline: a walled coder and reviewer per task (muster/pipeline.py)")
     p.add_argument("--base", default=None, help="default: the repos entry's @base, else origin's default branch")
     p.add_argument("--model", default=None)
     from . import roles  # lazy, as this file's other muster imports
