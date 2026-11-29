@@ -109,6 +109,12 @@ class World:
             return json.dumps({"result": {"panes": [
                 {"pane_id": p, "workspace_id": w, **({"agent": "claude"} if p in self.agents else {})}
                 for p, w in self.panes.items() if w == workspace]}})
+        if verb == ["pane", "close"]:
+            if argv[3] not in self.panes:
+                fail(argv, "pane_not_found")
+            del self.panes[argv[3]]
+            self.agents.pop(argv[3], None)
+            return json.dumps({"result": {"type": "ok"}})
         if verb == ["pane", "run"]:  # only a role run's clean shell (hosts.herdr.start_agent)
             self.clean_shells.add(argv[3])
             return json.dumps({"result": {"type": "ok"}})

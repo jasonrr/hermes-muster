@@ -189,6 +189,12 @@ def open_tab(workspace, path, label, env, title):
     return pane_id
 
 
+def close_tab(pane):
+    if find(pane) is None:
+        return
+    core.run(close_argv({"pane": pane}))
+
+
 def agent(target):
     """The agent in a pane (a key) or under a name (a pane title anywhere), in herdr's shape; None when there is
     none. Raises when Orca cannot tell (an orphaned terminal). A pane key's name is the title in the key, which

@@ -10,6 +10,7 @@ import pytest
 import muster.adhoc as adhoc
 import muster.config as config
 import muster.core as core
+import muster.hosts.herdr as herdr
 import muster.intake as intake
 import muster.launcher as launcher
 import muster.progress as progress
@@ -417,3 +418,13 @@ def test_a_missing_prompt_file_fails_the_launch_before_any_agent_starts(world, m
     with pytest.raises(FileNotFoundError):
         launcher.ensure(rec, save, world.dir, lambda r, g: intake.brief("o/r", 1, False) + adhoc.footer(run))
     assert not herdr_calls(world, "agent", "start") and not herdr_calls(world, "agent", "prompt")
+
+
+def test_close_tab_removes_the_pane_and_a_second_close_runs_no_command(world):
+    path, _ = world.worktree(world.clone, "fix/x")
+    pane = herdr.open_tab(world.worktrees[path]["workspace"], path, "l", [], "run-x")
+    herdr.close_tab(pane)
+    assert herdr.pane(pane) is None
+    world.calls.clear()
+    herdr.close_tab(pane)
+    assert not herdr_calls(world, "pane", "close")

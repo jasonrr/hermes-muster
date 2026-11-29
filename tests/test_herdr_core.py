@@ -452,3 +452,13 @@ def test_quiet_passes_a_leftover_status_when_the_shell_is_the_foreground(w):
 def test_kind_ignores_a_stray_brace_before_the_json():
     error = core.CommandError('hc get x: exit 3\nwarning {x}\n{"error": {"kind": "not_found"}}')
     assert herdr_core.kind(error) == "not_found"
+
+
+def test_close_tab_ends_and_removes_the_terminal_and_a_second_close_runs_no_command(w):
+    path = checkout(w)
+    pane = herdr_core.open_tab(path, path, "run", [], "run-x")
+    herdr_core.close_tab(pane)
+    assert herdr_core.pane(pane) is None
+    w.calls.clear()
+    herdr_core.close_tab(pane)
+    assert not calls(w, "hc", "kill") and not calls(w, "hc", "rm")

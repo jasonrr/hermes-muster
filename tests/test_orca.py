@@ -362,3 +362,12 @@ def test_open_workspace_adds_a_checkout_as_a_repo_not_a_folder(world, tmp_path):
     (clone / ".git").mkdir(parents=True)
     orca.open_workspace(str(clone), "review")
     assert calls(world, "orca", "repo", "add") == [["orca", "repo", "add", "--path", str(clone), "--json"]]
+
+
+def test_close_tab_closes_the_terminal_and_a_second_close_runs_no_command(world):
+    _, p = tab(world)
+    orca.close_tab(p)
+    assert orca.pane(p) is None
+    world.calls.clear()
+    orca.close_tab(p)
+    assert not calls(world, "orca", "terminal", "close")

@@ -188,6 +188,12 @@ def open_tab(workspace, path, label, env, title):
     return title
 
 
+def close_tab(pane):
+    if get(pane) is None:
+        return
+    core.run(["sh", "-c", end_step(pane)])
+
+
 def shape(t):
     """herdr's shape of the agent in an already fetched terminal; None when there is none: no terminal, a shell with
     no agent (a core restart leaves a kept terminal so), or a status left over after the agent exited (the

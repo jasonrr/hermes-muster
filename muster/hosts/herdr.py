@@ -65,6 +65,12 @@ def open_tab(workspace, path, label, env, title):
     return json.loads(core.run([*argv, "--no-focus"]))["result"]["root_pane"]["pane_id"]
 
 
+def close_tab(pane_id):
+    if pane(pane_id) is None:
+        return
+    core.run(["herdr", "pane", "close", pane_id])
+
+
 def agent(target):
     """herdr's agent for a pane or name, or None when herdr says there is none. Raises when herdr fails."""
     try:
