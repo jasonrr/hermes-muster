@@ -355,7 +355,8 @@ def test_discard_saves_what_it_drops_as_a_patch(tmp_path):
     assert not list(runs.run_dir(run["card"]).glob("discarded-*.patch"))
     (tree / "app.py").write_text("x = 2\n")
     (tree / "new.py").write_text("y = 2\n")
+    (tree / "latin.txt").write_bytes(b"caf\xe9\n")  # not UTF-8: muster must not decode what it sets aside
     publish.discard(run)
     [patch] = runs.run_dir(run["card"]).glob("discarded-*.patch")
-    text = patch.read_text()
+    text = patch.read_text(errors="replace")
     assert "+x = 2" in text and "new.py" in text and (tree / "app.py").read_text() == "x = 1\n"

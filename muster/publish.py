@@ -113,11 +113,14 @@ def discard(run):
     they survive. guard first, as every muster git command on a role worktree."""
     guard(run)
     stage(run)
-    dropped = core.run([*git_of(run), "diff", "--cached", "--binary", "HEAD"], env=repo_only_env())
-    if dropped:  # set aside, never lost: the human may have wanted a line of it
-        directory = runs.run_dir(run["card"])
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / f"discarded-{int(time.time())}.patch").write_text(dropped)
+    # Set aside, never lost: the human may have wanted a line of it. git writes the file itself (--output): a
+    # dropped file need not be UTF-8, and muster never decodes it.
+    directory = runs.run_dir(run["card"])
+    directory.mkdir(parents=True, exist_ok=True)
+    patch = directory / f"discarded-{time.time_ns()}.patch"
+    core.run([*git_of(run), "diff", "--cached", "--binary", f"--output={patch}", "HEAD"], env=repo_only_env())
+    if patch.is_file() and not patch.stat().st_size:
+        patch.unlink()
     core.run([*git_of(run), "reset", "-q", "--hard", "HEAD"], env=repo_only_env())
 
 
