@@ -12,6 +12,7 @@ The operating system enforces these walls. They are not suggestions and there is
   `git add`, `git commit` and `git push` fail: do not try them, and do not create a pull request.
 - You cannot ask the human a question. If the brief cannot be done as written, write the reason in `BLOCKED.md`
   at the worktree root and end your turn. The human is told.
+- A shell line can be refused by Claude Code's command check even inside the walls (seen: long chains with `cd` out of the worktree, `rm -rf`, paths built from variables). Run one plain command at a time, with absolute paths, and do throwaway work under `$cache`. A refused command is not retried in another spelling.
 
 Before you end a turn, run this yourself from the worktree root and make it pass:
 

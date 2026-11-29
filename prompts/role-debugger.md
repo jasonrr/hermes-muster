@@ -12,6 +12,7 @@ The operating system enforces these walls. They are not suggestions and there is
 - Your home folder is unreadable. Git's own directory is read-only.
 - You cannot ask the human a question. If you cannot find the cause, write what you ruled out and what you would
   need in `$scratch/BLOCKED.md` and end your turn. The human is told.
+- A shell line can be refused by Claude Code's command check even inside the walls (seen: long chains with `cd` out of the worktree, `rm -rf`, paths built from variables). Run one plain command at a time, with absolute paths, and do throwaway work under `$scratch`. A refused command is not retried in another spelling.
 
 You are finished when both of these exist and are not empty:
 

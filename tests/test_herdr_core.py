@@ -91,6 +91,7 @@ def test_open_tab_starts_a_labelled_shell_then_labels_it_into_a_new_space(w):
     (sid,) = w.spaces
     assert calls(w, "hc", "label")[-1] == ["hc", "label", "run-x", f"herdr.space={sid}", "--json"]
     assert w.spaces[sid]["folder"] == path
+    assert "--name" not in calls(w, "herdr-app", "do", "space.new")[0]  # unnamed, so the app nests it under its repo
 
 
 def test_open_tab_reuses_the_space_already_open_on_the_folder(w):

@@ -5,6 +5,7 @@ list/add`, ps and `gh pr list`; nothing here answers an orca call."""
 import json
 import re
 import shlex
+from pathlib import Path
 
 import muster.core as core
 from muster.hosts.herdr_core import worktree_path
@@ -199,7 +200,8 @@ class HcWorld(OrcaWorld):
             return json.dumps({"spaces": [{"id": s, "name": v["name"], "folder": v["folder"], "machine": None,
                                            "tabs": []} for s, v in self.spaces.items()]})
         if argv[1:3] == ["do", "space.new"]:
-            name, folder = argv[argv.index("--name") + 1], argv[argv.index("--folder") + 1]
+            folder = argv[argv.index("--folder") + 1]
+            name = argv[argv.index("--name") + 1] if "--name" in argv else Path(folder).name  # unnamed: called after its folder
             sid = self.next_id("sp")
             self.spaces[sid] = {"name": name, "folder": folder}
             address = self.term(None, folder, {"herdr.space": sid})  # the space's own shell

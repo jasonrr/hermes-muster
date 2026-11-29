@@ -13,7 +13,6 @@ import json
 import secrets
 import shlex
 import time
-from pathlib import Path
 
 from .. import core
 from . import (
@@ -126,8 +125,7 @@ def space(path):
             for s in json.loads(core.run(["herdr-app", "ls"]))["spaces"]:
                 if s.get("folder") == path and not s.get("machine"):
                     return s["id"]
-            return json.loads(core.run(["herdr-app", "do", "space.new", "--name", Path(path).name,
-                                        "--folder", path]))["space"]
+            return json.loads(core.run(["herdr-app", "do", "space.new", "--folder", path]))["space"]
     except (core.CommandError, OSError, ValueError, KeyError) as error:
         core.log("hosts", f"herdr-core: the Herdr window failed for {path}: {error}")
         return None
