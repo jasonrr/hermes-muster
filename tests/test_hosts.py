@@ -37,6 +37,29 @@ def test_program_names_the_program():
     assert hosts.program("-/bin/zsh -l") == "zsh"
     assert hosts.program("/usr/local/bin/claude --model x") == "claude"
     assert hosts.program("") == ""
+    assert hosts.program("-zsh") == "zsh"  # a login shell's argv0, with no path
+
+
+def test_git_worktrees_reads_the_porcelain_main_first_unlinked_with_short_branches(monkeypatch):
+    porcelain = ("worktree /c\nHEAD a\nbranch refs/heads/main\n\nworktree /w/x\nHEAD b\nbranch refs/heads/fix/x\n\n"
+                 "worktree /w/d\nHEAD c\ndetached\n")
+    monkeypatch.setattr(hosts.core, "run", lambda argv: porcelain)
+    assert hosts.git_worktrees("/c") == [
+        {"path": "/c", "branch": "main", "is_linked_worktree": False},
+        {"path": "/w/x", "branch": "fix/x", "is_linked_worktree": True},
+        {"path": "/w/d", "branch": None, "is_linked_worktree": True}]
+
+
+@pytest.mark.parametrize("command, expect", [
+    ("tally mcp", True), ("node /x/langserver.index.js", True), ("/usr/bin/pyright-langserver --stdio", True),
+    ("foo-mcp --x", True), ("rust-analyzer-lsp", True), ("sleep mcp", True), ("sleep 100", False),
+    ("npm run dev", False), ("python -m mcp", False)])
+def test_a_helper_is_named_by_its_program_or_first_argument_only(command, expect):
+    assert hosts.helper(command) is expect
+
+
+def test_a_delivered_prompt_is_working_blocked_or_done_and_ready_is_idle_or_done():
+    assert set(hosts.DELIVERED) == {"working", "blocked", "done"} and set(hosts.READY) == {"idle", "done"}
 
 
 def test_clean_env_takes_the_basics_from_the_shell_and_quotes_the_pairs():

@@ -30,16 +30,17 @@ def test_gateway_down_falls_back_at_once(monkeypatch):
     start = time.monotonic()
     ref = conversation.request("led1", "app#1 Title")
     assert time.monotonic() - start < 0.5
-    assert ref["state"] == "fallback" and "gateway" in ref["why"]
+    assert ref["state"] == "fallback" and "gateway" in ref["why"] and ref["noticed"] is False  # still to be said
     assert conversation.target("led1")["thread_id"] is None
 
 
 def test_the_gateway_fills_it_and_the_request_returns_the_thread():
     def gateway():
-        while (conversation.load("led1") or {}).get("state") != "pending":
+        end = time.monotonic() + 5  # bounded and daemon: a broken request must fail the test, not hang the run
+        while (conversation.load("led1") or {}).get("state") != "pending" and time.monotonic() < end:
             time.sleep(0.01)
         conversation.swap("led1", ("pending",), state="open", thread_id="77")
-    threading.Thread(target=gateway).start()
+    threading.Thread(target=gateway, daemon=True).start()
     ref = conversation.request("led1", "app#1 Title")
     assert ref["state"] == "open" and ref["thread_id"] == "77"
     assert ref["chat_id"] == "-100123" and ref["user_id"] == "42" and ref["platform"] == "telegram"
@@ -52,6 +53,12 @@ def test_a_timeout_falls_back_and_a_late_create_cannot_overwrite_it():
     assert ref["state"] == "fallback" and "no topic" in ref["why"]
     _, ok = conversation.swap("led1", ("pending", "creating"), state="open", thread_id="9")
     assert not ok and conversation.load("led1")["state"] == "fallback"
+
+
+def test_a_timeout_while_the_gateway_is_creating_the_topic_still_falls_back():
+    threading.Timer(0.2, conversation.swap, ("led1", ("pending",)), {"state": "creating"}).start()
+    ref = conversation.request("led1", "app#1 Title")
+    assert ref["state"] == "fallback" and "no topic" in ref["why"]
 
 
 def test_an_existing_reference_is_returned_unchanged():
@@ -82,6 +89,7 @@ def test_name_is_the_short_title_and_issue_or_branch_without_the_ledger(monkeypa
     long = conversation.name("o/app", "Show confirmed build start and lightweight agent activity status", issue=46)
     assert long == "Show confirmed build start and lightweight… · #46"
     assert "t_" not in long and len(conversation.name("o/app", "x" * 300, issue=4)) <= 128
+    assert len(conversation.name("o/app", "Fix", branch="b" * 300)) == 128  # the cap bites where the tag is long
     monkeypatch.setitem(config.settings, "repos", ["o/app", "o/web"])
     assert conversation.name("o/app", "Fix it", issue=4) == "Fix it · app#4"  # two repos: the number needs its repo
 
@@ -94,6 +102,8 @@ def test_unique_keeps_two_live_runs_apart():
     assert conversation.unique("t_c", "Fix · #4") == "Fix · #4 (3)"
     conversation.update("t_a", state="deleted")
     assert conversation.unique("t_c", "Fix · #4") == "Fix · #4"  # a deleted topic's name is free again
+    conversation.update("t_d", name="x" * 128, state="open")
+    assert conversation.unique("t_e", "x" * 128) == "x" * 122 + " (2)"  # the suffix still fits the limit
 
 
 def test_add_card_is_idempotent_and_a_no_op_without_a_reference():
@@ -126,7 +136,9 @@ def test_active_skips_deleted_and_settled_fallbacks():
     conversation.update("f", state="fallback", noticed=True, previous=["3"])
     (config.data_dir() / "runs" / "g").mkdir(parents=True)
     (config.data_dir() / "runs" / "g" / "conversation.json").write_text("{not json")
-    assert sorted(r["ledger"] for r in conversation.active()) == ["a", "d", "f", "h"]
+    conversation.update("i", state="deleted", thread_id="5", unsubscribed=False)  # its cards still to be unsubscribed
+    conversation.update("j", state="deleted", thread_id="6", unsubscribed=True)
+    assert sorted(r["ledger"] for r in conversation.active()) == ["a", "d", "f", "h", "i"]
 
 
 def test_two_runs_subscribe_their_cards_in_their_own_topics(monkeypatch):
@@ -184,6 +196,13 @@ def test_a_request_that_fails_after_pending_falls_back(monkeypatch):
 def test_a_thread_of_another_platform_is_not_lent(monkeypatch):
     conversation.update("led1", platform="telegram", chat_id="-100123", thread_id="77", state="open")
     assert conversation.target("led1")["thread_id"] == "77"
+    for state in ("closing", "closed"):
+        conversation.update("led1", state=state)
+        assert conversation.target("led1")["thread_id"] == "77"
+    for state in ("pending", "creating", "retiring", "deleted", "fallback"):
+        conversation.update("led1", state=state)
+        assert conversation.target("led1")["thread_id"] is None
+    conversation.update("led1", state="open")
     for key, value in {"notify_platform": "slack", "notify_chat_id": "C1", "notify_user_id": "U1"}.items():
         monkeypatch.setitem(config.settings, key, value)
     assert conversation.target("led1")["thread_id"] is None

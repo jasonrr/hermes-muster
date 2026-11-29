@@ -4,7 +4,7 @@ description: Brings human-directed coding agents into your workflow. An approved
 manifest_version: 2
 provides_hooks: [pre_gateway_dispatch]
 license: MIT
-requires_hermes: ">=0.21.5"
+requires_hermes: ">=0.23.1"
 config_schema:
   label: {type: str, default: agent-ready, description: Label whose application by the approver authorizes work}
   bug_label: {type: str, default: bug, description: Issues carrying it are briefed as bugs}

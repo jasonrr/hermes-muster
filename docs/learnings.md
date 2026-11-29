@@ -280,6 +280,14 @@
 - "Not blocked" was computed as the absence of "blocked" → a vanished pane read as recovered and archived the only card; act only on a positive reading.
 - A list that hides a slot and an answer that counts slots derived "which slots" separately → the human's choice was dropped as a duplicate while the command reported success; one function gives the slots to both.
 
+## test-suite-audit (PR #111, 2026-11-29)
+
+- A list of "known failures" marked non-strict xfail hid tests that failed only under the wrong interpreter → the two real alarms on it (Hermes had reshaped a private name muster writes) were muted with them; a test that cannot run in an environment fails or skips with its reason, never joins a list.
+- A drift test read the Hermes source for a string that could appear anywhere in the file → it stayed green through three shape changes that would break the call; check the structure the call depends on (the class's bases, the signature, no override).
+- A helper thread looped until the code under test did something → when that code broke, the test hung for hours and swallowed SIGTERM instead of failing; every wait in a test has a bound.
+- A workaround was updated to a private shape that only newer Hermes has → the declared minimum version silently became wrong; a change to hermes_private.py checks the oldest tag `requires_hermes` allows.
+- Parallel reviewers and mutation agents shared one worktree → one saw another's temporary mutation as a failure; each gets its own checkout.
+
 ## agent-kinds (PR #112, 2026-11-29)
 
 - A harness's first start in a new worktree can show a dialog the host reports as "no agent" (Codex: "Trust this folder?") → the launch times out as "not ready"; start it with the folder already trusted, and test a first launch live, not only in a folder the harness has seen.

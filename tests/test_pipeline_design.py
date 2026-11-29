@@ -17,6 +17,7 @@ from tests.test_pipeline_loop import pipe  # noqa: F401 - fixture
 from tests.test_pipeline_loop import (PLAN, PR, advance, answer, brief, fakes, findings, findings_of, requests, run,
                                       settle, state, to_review)
 from tests.test_pipeline_runs import args
+from tests.test_pipeline_text import read_bounded
 from tests.test_role_runs import srt  # noqa: F401 - fixture
 from tests.test_runs import block_text, board, calls, clone  # noqa: F401 - fixtures
 
@@ -142,7 +143,7 @@ def test_read_plan_refuses_with_a_reason(tmp_path, make, why):
     f = tmp_path / NAME
     f.with_name("real.md").write_text(PLAN)
     make(f)
-    assert pipeline.read_plan(f) == (None, why)
+    assert read_bounded(pipeline.read_plan, f) == (None, why)
 
 
 def test_read_plan_reads_a_plan(tmp_path):
@@ -190,6 +191,7 @@ def test_launch_refuses_a_design_with_another_input(given, words, capsys):
     ("a b.md", DESIGN, "the design's file name must be plain and end in .md"),
     (NAME, " \n", "is empty"),
     (NAME, "x" * (pipeline.PLAN_MAX + 1), "over 256 KB"),
+    (NAME, "é" * (pipeline.PLAN_MAX // 2 + 1), "over 256 KB"),  # under 256K characters, over 256 KB
 ])
 def test_a_bad_design_is_refused_before_any_card(env, tmp_path, name, text, words):
     (tmp_path / "d").mkdir()
@@ -323,6 +325,7 @@ def test_a_review_with_only_notes_commits_the_plan_and_starts_task_one(dz):
     tasks = pipeline.new_state(pipeline.parse(PLAN))["tasks"]
     assert dz["commits"] == [{"message": "plan: 2026-11-28-x", "draft": True, "body": pipeline.checklist(tasks),
                               "files": [f"docs/decisions/{NAME}", f"docs/plans/{NAME}"]}]
+    assert dz["calls"][:4] == ["guard", "refuse_merged", "stage", "publish"]  # guarded and checked before it stages
     [(marker, text)] = dz["comments"]
     assert marker == "plan-review" and text.startswith("Plan review: notes, not fixed")
     s, r = state(dz), run(dz)

@@ -57,6 +57,22 @@ def test_detail():
     assert claude.detail({}) == ""
 
 
+def test_ask_is_the_dict_questions_of_an_ask_user_question_and_nothing_else():
+    questions = [{"question": "Which?", "header": "Approval"}, "junk", 7]
+    asking = {"tool_name": "AskUserQuestion", "tool_input": {"questions": questions}}
+    assert claude.ask(asking) == [{"question": "Which?", "header": "Approval"}]
+    assert claude.ask({**asking, "tool_name": "Bash"}) is None
+    assert claude.ask({"tool_name": "AskUserQuestion", "tool_input": {"questions": ["junk"]}}) is None
+    assert claude.ask({"tool_name": "AskUserQuestion", "tool_input": "x"}) is None
+
+
+def test_approval_is_only_a_question_headed_approval():
+    def asking(*headers):
+        return {"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"header": h} for h in headers]}}
+    assert claude.approval(asking("Scope", "Approval")) and not claude.approval(asking("Scope", "approval"))
+    assert not claude.approval({"tool_name": "Bash", "tool_input": {"questions": [{"header": "Approval"}]}})
+
+
 CODER = {"tools": ["Bash", "Read", "Edit", "Write", "Glob", "Grep"], "reads": ["/wt", "/clone/.git"],
          "writes": ["/wt"], "locked": ["/wt/.git"], "network": [], "hidden": ["/Users/me", "/data"]}
 DEBUGGER = {"tools": ["Bash", "Read", "Glob", "Grep"], "reads": ["/wt", "/s"], "writes": ["/s"],

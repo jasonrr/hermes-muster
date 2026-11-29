@@ -502,7 +502,7 @@ def test_a_missing_bot_gh_config_blocks_the_card(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(core, "run", fake_world(tmp_path, calls)[0])
     assert tick() == 1
-    assert "gh-bot" in blocks(calls)[0][8]
+    assert "gh-bot" in blocks(calls)[0][8] and "(the bot identity step failed)" in blocks(calls)[0][8]
     assert not any(c[0] == "herdr" for c in calls)
 
 
@@ -837,6 +837,7 @@ def test_approvers_fall_back_to_the_dm_but_never_in_a_group(monkeypatch):
 
 
 def test_board_db_follows_the_kanban_home_and_the_default_board_layout(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "hermes_cli.kanban_db", None)  # no Hermes: else Hermes's own function answers
     monkeypatch.setenv("HERMES_KANBAN_HOME", str(tmp_path / "kb"))
     assert core.board_db() == tmp_path / "kb" / "kanban" / "boards" / "muster" / "kanban.db"
     monkeypatch.setitem(config.settings, "board", "default")

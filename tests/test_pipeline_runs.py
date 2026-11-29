@@ -117,6 +117,7 @@ def test_a_second_session_opens_its_own_tab_with_the_reviewers_wall_and_both_clo
         pipeline.close_sessions(run, state)
     closed = [c[3] for c in board["calls"] if c[:3] == ["herdr", "pane", "close"]]
     assert closed == [first["pane"], second["pane"]] and pipeline.load(card)["sessions"] == []
+    assert len(calls(board, "comment")) == 1  # only the first session posts the links comment
 
 
 def test_a_tab_that_will_not_close_does_not_stop_the_others(board, clone, srt, tmp_path):

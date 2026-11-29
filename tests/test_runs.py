@@ -373,6 +373,11 @@ def test_an_idle_pane_without_a_pr_pages_once_after_ten_minutes(board, run1, mon
     assert board["cards"] == {CARD: "ready", "t_wait1": "blocked"} and board["blocks"] == {"t_wait1": 1}
     assert block_text(board, "t_wait1") == ("The agent has been idle for 10 minutes and is not finished: "
                                             "there is no open pull request yet.")
+    (run1 / "muster-wait").unlink()  # the human closed the page; the agent is still idle: it is not paged again
+    board["cards"]["t_wait1"] = "archived"
+    runs.flush()
+    runs.flush()
+    assert board["cards"] == {CARD: "ready", "t_wait1": "archived"} and board["blocks"] == {"t_wait1": 1}
 
 
 def test_an_agent_that_moves_restarts_the_idle_clock(board, run1):

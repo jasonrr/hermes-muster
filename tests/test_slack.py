@@ -256,7 +256,9 @@ def test_the_first_answer_of_two_gets_no_notice(channel):
 def test_typed_text_answers_its_question(channel):
     req = ask()
     shown(req, channel)
-    tap(channel, req, 0, "muster_text", "use sqlite")
+    tap(channel, req, 0, "muster_text", "   ")  # blank is no answer
+    assert decisions.load(req["id"])["status"] == "open" and channel.client.updates == []
+    tap(channel, req, 0, "muster_text", " use sqlite ")
     assert decisions.load(req["id"])["answer"] == {"Which?": "use sqlite"}
 
 
@@ -275,7 +277,7 @@ def test_multi_answers_on_submit_only(channel):
 
 
 @pytest.mark.parametrize("how", ["not an approver", "another channel", "unknown block", "no such request",
-                                 "check raises"])
+                                 "check raises", "action of another block kind"])
 def test_each_refusal_answers_nothing(channel, monkeypatch, how):
     req = ask()
     shown(req, channel)
@@ -285,6 +287,9 @@ def test_each_refusal_answers_nothing(channel, monkeypatch, how):
         tap(channel, req, 0, "muster_choice_0", chan="C2")
     elif how == "unknown block":
         body, action = fs.body(ME, CHAN, "mu:zz:0:choices", "muster_choice_0")
+        answer_tap(channel, body, action)
+    elif how == "action of another block kind":  # a choice id on a free-text block answers nothing
+        body, action = fs.body(ME, CHAN, f"mu:{req['id']}:0:text", "muster_choice_1")
         answer_tap(channel, body, action)
     elif how == "no such request":
         body, action = fs.body(ME, CHAN, "mu:00000000000000aa:0:choices", "muster_choice_0")
@@ -407,6 +412,7 @@ def test_a_long_why_is_cut_before_escaping(channel):
     head, scope = [b for b in post["blocks"] if b["type"] == "section"]
     assert "Allow once lets the builder run this one command, once." in scope["text"]["text"]
     assert len(head["text"]["text"]) <= slack.CAP and "&lt;" * 500 in head["text"]["text"]
+    assert "&lt;" * 501 not in head["text"]["text"]  # cut at SHOWN_MAX, not merely at the section's cap
 
 
 def test_a_command_too_long_for_slack_goes_to_the_pane(channel):
@@ -616,7 +622,7 @@ def test_a_gone_parent_still_closes_and_retires(threads, error):
     assert conversation.load("led1")["state"] == "closed"
     threads.subs.status["led1"] = "archived"
     threads.client.fail["chat_update"] = [error]
-    tick(threads, 301, n=2)
+    tick(threads, 301)  # one step: a gone parent is no reason to wait and retry
     assert conversation.load("led1")["state"] == "deleted"
 
 
@@ -703,10 +709,11 @@ def test_a_retired_runs_request_is_staled_not_shown(threads, state):
 
 
 def test_a_telegram_runs_ref_is_never_stepped_and_its_requests_go_top_level(threads):
-    requested(platform="telegram", chat_id="-100123", state="open", thread_id="77")
+    requested(platform="telegram", chat_id="-100123", state="open", thread_id="77", parent_text="reopened")
     req = ask()
     tick(threads, 31)
     assert conversation.load("led1")["state"] == "open" and threads.client.updates == []
+    assert conversation.load("led1")["parent_text"] == "reopened"  # a Slack step would have written it
     (post,) = threads.client.posts
     assert "thread_ts" not in post and post["blocks"][0]["text"]["text"].startswith("*Issue #7*")
     assert decisions.load(req["id"])["presented"]
@@ -1029,6 +1036,7 @@ def test_a_card_longer_than_a_section_is_split_never_cut(channel):
     shown = "\n".join(b["text"]["text"] for b in card["blocks"] if b["type"] == "section")
     assert all(f"{i}. step " in shown for i in range(80)) and "…" not in shown
     assert decisions.load(req["id"])["detail"]["platform"] == "slack"  # also whole above, for Telegram parity
+    assert [len(b["text"]["text"]) for b in slack.sections("x" * 7000)] == [3000, 3000, 1000]  # no break to split at
 
 
 def test_agent_text_is_escaped_before_hermes_formats_it(channel):

@@ -39,9 +39,10 @@ def approval_session(adapter, callback_data):
 async def send_labelled_clarify(adapter, chat_id, text, labels, clarify_id, session_key, metadata=None):
     """Hermes's clarify prompt with each option's label on its button, and no numbered legend in the text.
 
-    Hermes's `send_clarify` (plugins/platforms/telegram/adapter.py:4273) shows numbers only on its buttons and lists
+    Hermes's `send_clarify` (plugins/platforms/telegram/adapter.py:3888) shows numbers only on its buttons and lists
     the options under the text. This is a labelled copy that goes through the same send shell (`_send_prompt`,
-    adapter.py:4162) and makes the same `_clarify_state` record (adapter.py:4288). It also uses the same callback
+    adapter.py:3776) and makes the same `_clarify_state` record (adapter.py:3906: a `ClarifyPrompt` bound to the sent
+    message, which the tap handler checks the tap against, telegram_clarify_binding.py). It also uses the same callback
     data (`cl:<id>:<idx>`, `cl:<id>:other`) and the same Other label. So Hermes's tap handler, its choice mapping
     (choices[idx] as registered), the expired notice and Other's text capture all apply unchanged. Wanted upstream:
     `send_clarify(..., button_labels=[...])`.
@@ -49,6 +50,7 @@ async def send_labelled_clarify(adapter, chat_id, text, labels, clarify_id, sess
     import html
 
     from agent.i18n import t
+    from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
     from telegram.constants import ParseMode
 
@@ -56,9 +58,9 @@ async def send_labelled_clarify(adapter, chat_id, text, labels, clarify_id, sess
         rows = [[InlineKeyboardButton(label, callback_data=f"cl:{clarify_id}:{i}")] for i, label in enumerate(labels)]
         rows.append([InlineKeyboardButton(t("platform.telegram.prompt.other"), callback_data=f"cl:{clarify_id}:other")])
         return (f"❓ {html.escape(text)}", InlineKeyboardMarkup(rows),
-                lambda msg: adapter._clarify_state.__setitem__(clarify_id, session_key))
+                lambda msg: adapter._clarify_state.__setitem__(clarify_id, ClarifyPrompt.from_sent(session_key, msg)))
 
-    # metadata (a run topic's thread_id) is routed exactly as send_clarify routes it (adapter.py:4290)
+    # metadata (a run topic's thread_id) is routed exactly as send_clarify routes it (adapter.py:3908)
     return await adapter._send_prompt("send_clarify", chat_id, metadata, build, parse_mode=ParseMode.HTML,
                                       thread_id=adapter._metadata_thread_id(metadata))
 
@@ -66,15 +68,15 @@ async def send_labelled_clarify(adapter, chat_id, text, labels, clarify_id, sess
 async def send_document(adapter, chat_id, path, name, caption, metadata=None):
     """A local file as a Telegram document in the run's topic, with a failure reported as a failure.
 
-    Hermes's public `send_document` (plugins/platforms/telegram/adapter.py:5363) answers a failed upload by posting a
+    Hermes's public `send_document` (plugins/platforms/telegram/adapter.py:4930) answers a failed upload by posting a
     "couldn't send file" notice and returning that notice's result, success included, so muster could not tell a
     delivered file from a failed one, and would claim documents the human never got. This goes through the same send
-    shell (`_send_local_file`, adapter.py:5341: existence check, open, topic routing and retry in `_send_media`) with
+    shell (`_send_local_file`, telegram_media_flood.py:114: existence check, open, topic routing and retry in `_send_media`) with
     an `on_error` that returns the failure instead of the notice. Wanted upstream: `send_document` reporting a failed
     upload as `success=False` (the notice may still post). The failure text is redacted with Hermes's public
     `agent.redact.redact_sensitive_text`, since muster shows it on the card.
     """
-    async def failed(caught):  # redacted as Hermes redacts its Telegram errors (adapter.py:30): they reach the chat
+    async def failed(caught):  # redacted as Hermes redacts its Telegram errors (adapter.py:32): they reach the chat
         try:
             from agent.redact import redact_sensitive_text
 

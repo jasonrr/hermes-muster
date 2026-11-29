@@ -294,6 +294,12 @@ def test_what_the_verify_command_leaves_untracked_is_never_published(tmp_path):
     publish.exclude_untracked(run)
     publish.stage(run)  # a replayed finish
     assert sh(*publish.git_of(run), "diff", "--cached", "--name-only", cwd=tmp_path).split() == ["new.py"]
+    (tree / "junit.xml").unlink()  # a later check run leaves another file; the list keeps the first one too
+    (tree / "cov.xml").write_text("<coverage/>\n")
+    publish.exclude_untracked(run)
+    (tree / "junit.xml").write_text("<testsuite/>\n")
+    publish.stage(run)
+    assert sh(*publish.git_of(run), "diff", "--cached", "--name-only", cwd=tmp_path).split() == ["new.py"]
 
 
 def test_a_left_out_path_the_repo_now_ignores_does_not_break_staging(tmp_path):
@@ -356,7 +362,9 @@ def test_discard_saves_what_it_drops_as_a_patch(tmp_path):
     (tree / "app.py").write_text("x = 2\n")
     (tree / "new.py").write_text("y = 2\n")
     (tree / "latin.txt").write_bytes(b"caf\xe9\n")  # not UTF-8: muster must not decode what it sets aside
+    (tree / "blob.bin").write_bytes(b"\0\1\2\3")  # --binary: a binary file's bytes are kept, not just its name
     publish.discard(run)
     [patch] = runs.run_dir(run["card"]).glob("discarded-*.patch")
     text = patch.read_text(errors="replace")
     assert "+x = 2" in text and "new.py" in text and (tree / "app.py").read_text() == "x = 1\n"
+    assert "GIT binary patch" in text and "latin.txt" in text

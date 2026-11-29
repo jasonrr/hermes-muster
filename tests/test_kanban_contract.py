@@ -131,6 +131,19 @@ def test_a_wait_card_subscribes_blocks_and_archives_once(k):
     k("archive", card, ok=False)
 
 
+def test_a_done_card_can_be_archived_and_a_subscription_unsubscribed_once(k):
+    card = new(k)["id"]
+    sub = ["--platform", "telegram", "--chat-id", "4242"]
+    k("notify-subscribe", card, *sub)
+    assert len(json.loads(k("notify-list", card, "--json"))) == 1
+    k("notify-unsubscribe", card, *sub)
+    assert json.loads(k("notify-list", card, "--json")) == []
+    k("notify-unsubscribe", card, *sub, ok=False)
+    k("complete", card, "--summary", "s")
+    k("archive", card)
+    assert status(k, card) == "archived"
+
+
 def test_board_exists_reads_the_board_list_from_the_real_cli(k, monkeypatch):
     if k.backend == "files":
         pytest.skip("no board list to read: the directory is made on first use")

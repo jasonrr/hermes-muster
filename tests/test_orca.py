@@ -145,6 +145,14 @@ def test_a_proven_prompt_is_delivered_even_if_orca_still_reads_done(world):
     assert orca.prompt(p, "hi") == "working"
 
 
+def test_a_proven_prompt_that_lands_on_a_dialog_is_delivered_and_blocked(world):
+    world.after_turn = "waiting"
+    _, p = tab(world)
+    orca.start_agent("run-x", "claude", p, [], [])
+    assert orca.prompt(p, "hi") == "blocked"
+    assert len(world.submitted) == 1
+
+
 def test_a_prompt_without_turn_proof_is_unproven(world):
     world.send_mode = "accepted"
     _, p = tab(world)
@@ -165,6 +173,20 @@ def test_after_a_restart_the_pane_is_unknown_not_gone(world):
         orca.prompt(p, "x")
     world.adopt()
     assert orca.agent(p)["agent_status"] == "done"
+
+
+def test_a_pane_key_with_a_stale_tab_and_leaf_is_found_by_its_title_in_the_workspace(world):
+    ws, p = tab(world)
+    stale = orca.key(ws, "run-x", "tab-gone:leaf-gone")
+    assert orca.pane(stale) == {"pane_id": stale, "workspace_id": ws}
+    assert orca.pane(orca.key(ws, "run-other", "tab-gone:leaf-gone")) is None
+
+
+def test_two_terminals_with_one_title_in_a_workspace_are_an_error_for_a_pane_key(world):
+    ws, p = tab(world)
+    world.terminal(ws, ws.split("::", 1)[1], "run-x")
+    with pytest.raises(core.CommandError, match="match run-x; close the extra one"):
+        orca.pane(p)
 
 
 def test_an_agent_is_found_by_name_anywhere(world):
@@ -248,6 +270,13 @@ def test_an_idle_checkout_is_quiet_with_a_stable_fingerprint(world, kind):
     first = orca.quiet(ws)
     assert first == orca.quiet(ws)
     json.dumps(first)
+
+
+def test_a_process_in_a_sibling_folder_sharing_the_prefix_is_not_in_the_checkout(world):
+    path, _, _, _, _ = quiet_world(world)
+    world.cwds[4242], world.cwds[4243] = path + "-2", path + "/sub"
+    found = orca.cwd_pids(path)
+    assert 4243 in found and 4242 not in found
 
 
 def test_a_working_agent_is_busy(world):
