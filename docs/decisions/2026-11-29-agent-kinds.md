@@ -115,3 +115,4 @@ Each ends with a live run on herdr-core against a throwaway repo, from a separat
 - PR 2 T1 commit def4bac — deviation: none — parked: none (review p3s dropped: a tier mapped to a path-like or tier-like name is passed once to -m and is harmless; duplicate tier entries are refused in T2's commit)
 - PR 2 T2 commit e937694 — deviation: model_tiers also refuses a tier named twice (Task 1 review) — parked: none
 - PR 2 T3 commit afa4447 — deviation: none; live on herdr-core a walled Codex coder refused a write outside its worktree and a read of the Codex login — parked: none (review p3s dropped: the early base check can miss an unresolved base or a differently-cased name, and the check at each start still refuses)
+- PR 2 T4 commit 0afcdef — deviation: none (reviewed by the controller reading the diff; the branch review covers it) — parked: none
