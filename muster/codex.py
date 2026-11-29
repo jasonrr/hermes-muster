@@ -23,10 +23,13 @@ def write(hook_cmd, settings, contract=None):
     """Nothing: a plain run's hooks travel on the command line."""
 
 
-def command(model, hook_cmd, settings, tools=None):
+def command(model, hook_cmd, settings, tools=None, cwd=None):
     """codex [-m model] with no update dialog, muster's hooks, hook trust given, and no approvals or Codex sandbox.
+    cwd (the run's worktree) is trusted, or Codex shows a "Trust this folder?" dialog the host reports no status for.
     Each -c value is TOML; a JSON string is a valid TOML basic string. Only the hook keys measured live are used."""
     argv = ["codex", *(["-m", model] if model else []), "-c", "check_for_update_on_startup=false"]
+    if cwd:
+        argv += ["-c", f'projects={{{json.dumps(cwd)}={{trust_level="trusted"}}}}']
     for name, event in HOOKS.items():
         # || exit 0, as for Claude Code (claude.hook_settings): a failed permission hook leaves the decision to the pane.
         line = shlex.join([*hook_cmd, event]) + (" || exit 0" if event == "permission" else "")

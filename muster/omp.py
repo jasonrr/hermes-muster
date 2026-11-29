@@ -8,7 +8,7 @@ from .pi import DIALOG, EXTENSION, write  # noqa: F401 - part of the adapter con
 NAME = "omp"
 
 
-def command(model, hook_cmd, settings, tools=None):
+def command(model, hook_cmd, settings, tools=None, cwd=None):
     return ["omp", *(["--model", model] if model else []), "-e", str(EXTENSION)]
 
 

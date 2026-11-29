@@ -55,7 +55,7 @@ def test_each_kind_is_typed_with_its_env_and_found_anywhere_in_the_foreground(w,
     rec = new_rec(w, kind=kind)
     assert ensure(w, rec) == "working"
     adapter = core.adapter(kind)
-    assert shlex.split(w.typed[0]) == ["env", "GH_TOKEN=", *adapter.env(HOOK), *adapter.command("opus", HOOK, rec["settings"])]
+    assert shlex.split(w.typed[0]) == ["env", "GH_TOKEN=", *adapter.env(HOOK), *adapter.command("opus", HOOK, rec["settings"], cwd=rec["path"])]
     assert w.submitted == [rec["text"]]
 
 

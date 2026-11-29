@@ -353,7 +353,7 @@ def test_each_kind_starts_its_own_command_line_with_its_env_on_the_tab(world, ki
     adapter = core.adapter(kind)
     [start] = herdr_calls(world, "agent", "start")
     assert start[start.index("--kind") + 1] == kind
-    assert start[start.index("--") + 1:] == adapter.command("opus", HOOK, rec["settings"])[1:]
+    assert start[start.index("--") + 1:] == adapter.command("opus", HOOK, rec["settings"], cwd=rec["path"])[1:]
     [tab] = herdr_calls(world, "tab", "create")
     assert [tab[i + 1] for i, a in enumerate(tab) if a == "--env"] == ["GH_TOKEN=", *adapter.env(HOOK)]
     assert last(world)["kind"] == kind

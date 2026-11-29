@@ -360,7 +360,7 @@ def take_agent(rec, save, hook, env):
         save(rec)
         try:
             host.start_agent(rec["name"], kind, rec["pane"],
-                             adapter.command(rec["model"], hook, rec["settings"], rec.get("tools")), env,
+                             adapter.command(rec["model"], hook, rec["settings"], rec.get("tools"), cwd=rec["path"]), env,
                              clean=rec.get("tools") is not None)
         except core.CommandError as error:
             note(rec, f"agent start: {error}")

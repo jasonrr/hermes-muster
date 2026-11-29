@@ -551,6 +551,13 @@ def test_a_role_on_another_kind_is_refused_before_any_card(board, clone):
     assert calls(board, "create") == []
 
 
+@pytest.mark.parametrize("given", [{"plan": "no-such-plan.md"}, {"design": "no-such-design.md"}])
+def test_a_plan_or_design_on_another_kind_is_refused_before_its_file_is_read(board, clone, given):
+    with pytest.raises(core.LaunchError, match="claude only"):
+        adhoc.launch_run(clone["path"], "fix/x", "Fix", None, agent="codex", **given)
+    assert calls(board, "create") == []
+
+
 def test_a_role_on_claude_is_not_refused_when_the_setting_names_another_kind(board, clone, monkeypatch):
     monkeypatch.setitem(config.settings, "agent_kind", "codex")
     monkeypatch.setitem(config.settings, "srt_bin", "no-such-srt")
@@ -1208,6 +1215,15 @@ def test_an_issue_run_on_codex_whose_agent_left_is_ended_by_the_host_check(board
     assert board["cards"] == {"t_220": after}  # claude: its own SessionEnd hook reports an end, as before
     if kind == "codex":
         assert block_text(board, "t_220") == "The agent's session ended before it opened a pull request."
+
+
+def test_an_open_wait_holds_off_the_codex_gone_agent_check(board, issue_run):
+    record = json.loads(issue_run["record"].read_text())
+    core.save_json(issue_run["record"], {**record, "launch": {**record["launch"], "kind": "codex"}})
+    (issue_run["git_dir"] / core.WAIT_KIND).write_text("t_wait9")  # the hook's own wait: the hook closes it
+    board["hc"] = None
+    runs.flush()
+    assert board["cards"] == {"t_220": "ready"}
 
 
 @pytest.mark.parametrize("after", [None, {"app": "claude-code", "state": "error"}])

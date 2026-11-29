@@ -247,7 +247,8 @@ def issue_runs():
                     core.save_json(record, {**json.loads(record.read_text()), "host_blocked": on})
                 agent = hosts.of(launch).agent(launch["pane"])
                 # Codex registers no SessionEnd hook (muster/codex.py): the host's word is its only end signal.
-                if agent is None and core.kind_of(launch) == "codex":
+                if (agent is None and core.kind_of(launch) == "codex"
+                        and not ((git_dir / core.WAIT_KIND).exists() and not rec.get("host_blocked"))):
                     enqueue(card, "session-end", "the pane's agent is gone", git_dir=str(git_dir), link=link)
                     continue
                 host_block(card, git_dir, agent, rec.get("host_blocked"), flag, git_dir=str(git_dir), link=link)

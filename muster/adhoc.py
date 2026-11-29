@@ -399,6 +399,10 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
         raise core.LaunchError("--role reviewer runs only inside a pipeline (--plan)")
     if role == "planner":
         raise core.LaunchError("--role planner runs only inside a pipeline (--design)")
+    kind = agent or config.settings["agent_kind"]
+    if (role or plan or design) and kind != "claude":  # role walls are Claude Code's until the Codex, pi and omp walls land
+        raise core.LaunchError(f"--role, --plan and --design run on claude only for now; this run's agent is {kind} "
+                               f"(the agent_kind setting, or --agent claude for this run)")
     if plan:
         plan_text = (clone / Path(plan).expanduser()).read_text()
         tasks = pipeline.parse(plan_text)  # a refused plan creates nothing
@@ -406,10 +410,6 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
     elif design:
         design_name, design_text = read_design(clone, design)
         tasks, role, verify, model = [], "coder", "true", "opus"  # verify: unused until the plan names one
-    kind = agent or config.settings["agent_kind"]
-    if role and kind != "claude":  # role walls are Claude Code's until the Codex, pi and omp walls land
-        raise core.LaunchError(f"--role, --plan and --design run on claude only for now; this run's agent is {kind} "
-                               f"(the agent_kind setting, or --agent claude for this run)")
     if role:
         contract = roles.get(role)  # raises before any card, like a bad branch
         if contract["done"] == "verify" and not (verify or "").strip():

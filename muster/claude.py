@@ -83,7 +83,7 @@ def write(hook_cmd: list[str], settings, contract: dict | None = None) -> None:
     Path(settings).write_text(json.dumps(chosen, indent=2))
 
 
-def command(model: str, hook_cmd: list[str], settings, tools: list[str] | None = None) -> list[str]:
+def command(model: str, hook_cmd: list[str], settings, tools: list[str] | None = None, cwd=None) -> list[str]:
     """The whole command line. No model: opus, as before agent kinds. The hooks are in the settings file."""
     return ["claude", *launch_args(model or "opus", settings, tools)]
 

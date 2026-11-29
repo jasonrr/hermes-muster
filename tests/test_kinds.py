@@ -42,6 +42,15 @@ def test_claude_keeps_opus_when_no_model_is_given_and_writes_its_settings(tmp_pa
     assert claude.env(HOOK) == []
 
 
+def test_codex_trusts_the_runs_worktree_so_no_trust_dialog_blocks_the_launch():
+    argv = codex.command("", HOOK, Path("/r/s.json"), cwd="/a b/wt")
+    [value] = [v for f, v in zip(argv, argv[1:]) if f == "-c" and v.startswith("projects=")]
+    assert tomllib.loads(value) == {"projects": {"/a b/wt": {"trust_level": "trusted"}}}
+    assert not any(v.startswith("projects=") for v in codex.command("", HOOK, Path("/r/s.json")))
+    for adapter in (claude, pi, omp):
+        assert adapter.command("", HOOK, "/r/s.json", cwd="/a b/wt") == adapter.command("", HOOK, "/r/s.json")
+
+
 def test_codex_hooks_parse_as_toml_and_each_runs_muster_hook():
     argv = codex.command("gpt-6-sol", HOOK, Path("/r/s.json"))
     assert argv[:5] == ["codex", "-m", "gpt-6-sol", "-c", "check_for_update_on_startup=false"]

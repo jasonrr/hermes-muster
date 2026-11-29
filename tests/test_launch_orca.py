@@ -43,7 +43,7 @@ def test_each_kind_is_typed_after_its_exported_env(w, kind):
     adapter = core.adapter(kind)
     exported, line = w.typed[0].split("; ", 1)
     assert shlex.split(exported) == ["export", "GH_TOKEN=", *adapter.env(HOOK)]
-    assert shlex.split(line) == adapter.command("opus", HOOK, rec["settings"])
+    assert shlex.split(line) == adapter.command("opus", HOOK, rec["settings"], cwd=rec["path"])
 
 
 def test_a_fresh_orca_launch_types_claude_then_delivers_the_brief(w):

@@ -18,7 +18,7 @@ def write(hook_cmd, settings, contract=None):
     """Nothing: the extension is this package's own file, and the hook command is an env pair."""
 
 
-def command(model, hook_cmd, settings, tools=None):
+def command(model, hook_cmd, settings, tools=None, cwd=None):
     return ["pi", *(["--model", model] if model else []), "-e", str(EXTENSION)]
 
 
