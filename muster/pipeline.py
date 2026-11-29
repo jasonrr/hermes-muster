@@ -355,13 +355,21 @@ def close_tabs(run, recs):
                 runs.log(f"{run['card']} pipeline: could not close pane {rec['pane']}: {error}")
 
 
+# git's two wordings for "that path is not in that commit": a repo without its own lenses, not a failure
+_NO_LENSES_FILE = ("does not exist in", "exists on disk, but not in")
+
+
 def review_lenses(run):
-    """docs/review-lenses.md at origin/<base>, or None when the repo has none. Never the worktree's copy: the coder
-    could have edited that."""
+    """docs/review-lenses.md at origin/<base>, or None when the repo has none or git fails (the default lenses are
+    used either way; a failure other than the missing file is logged). Never the worktree's copy: the coder could
+    have edited that. LC_ALL=C: _NO_LENSES_FILE is git's English wording, which a translated git would not print."""
     try:
         return core.run([*publish.git_of(run), "show", f"origin/{run['base']}:docs/review-lenses.md"],
-                        env=publish.repo_only_env())
-    except core.CommandError:
+                        env={**publish.repo_only_env(), "LC_ALL": "C"})
+    except core.CommandError as error:
+        if not any(words in str(error) for words in _NO_LENSES_FILE):
+            runs.log(f"{run['card']} pipeline: docs/review-lenses.md not read at origin/{run['base']}, "
+                     f"using the default lenses: {error}")
         return None
 
 

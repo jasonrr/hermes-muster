@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import subprocess
 
 import pytest
 
@@ -235,3 +236,80 @@ def test_recover_marks_a_run_launched_when_no_session_needed_launching(board, cl
     core.save_json(runs.run_dir(card) / "run.json", {**run, "launched": False})  # a crash before launched was saved
     assert adhoc.recover(card) == 0
     assert runs.load(card)["launched"] is True
+
+
+def lens_repo(tmp_path, lenses=None):
+    """A repo whose origin/main ref holds one commit, with docs/review-lenses.md in it when `lenses` is given."""
+    repo = tmp_path / "lens-repo"
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    if lenses is not None:
+        (repo / "docs").mkdir()
+        (repo / "docs" / "review-lenses.md").write_text(lenses)
+        subprocess.run([*git, "add", "docs/review-lenses.md"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+    return repo, {"card": "t_lens01", "base": "main", "tree_git_dir": str(repo / ".git"), "worktree": str(repo)}
+
+
+@pytest.fixture
+def logged(monkeypatch):
+    lines = []
+    monkeypatch.setattr(runs, "log", lines.append)
+    return lines
+
+
+def test_review_lenses_reads_the_file_at_the_base(tmp_path, logged):
+    _, run = lens_repo(tmp_path, lenses="- care: be kind\n")
+    assert pipeline.review_lenses(run) == "- care: be kind\n" and logged == []
+
+
+def test_a_lenses_file_missing_at_the_base_is_silent(tmp_path, logged):
+    _, run = lens_repo(tmp_path)
+    assert pipeline.review_lenses(run) is None and logged == []
+
+
+def test_a_lenses_file_only_on_disk_is_silent(tmp_path, logged):
+    repo, run = lens_repo(tmp_path)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "review-lenses.md").write_text("- edited by the coder\n")
+    assert pipeline.review_lenses(run) is None and logged == []
+
+
+def test_a_broken_repo_reading_the_lenses_is_logged(tmp_path, logged):
+    _, run = lens_repo(tmp_path)
+    run["tree_git_dir"] = str(tmp_path / "no-such-git-dir")
+    assert pipeline.review_lenses(run) is None
+    assert len(logged) == 1 and "t_lens01" in logged[0] and "exit" in logged[0]
+
+
+def test_a_failed_git_call_reading_the_lenses_is_logged(monkeypatch, logged):
+    def fail(argv, env=None):
+        raise core.CommandError("git --git-dir /x: exit 128\nfatal: unable to read tree 0123abc")
+    monkeypatch.setattr(core, "run", fail)
+    run = {"card": "t_lens02", "base": "main", "tree_git_dir": "/x/.git", "worktree": "/x"}
+    assert pipeline.review_lenses(run) is None
+    assert len(logged) == 1 and "t_lens02" in logged[0] and "unable to read tree 0123abc" in logged[0]
+
+
+@pytest.mark.parametrize("stderr", [
+    "fatal: path 'docs/review-lenses.md' does not exist in 'origin/main'",
+    "fatal: path 'docs/review-lenses.md' exists on disk, but not in 'origin/main'"])
+def test_both_git_wordings_for_a_missing_lenses_file_are_silent(monkeypatch, logged, stderr):
+    def fail(argv, env=None):
+        raise core.CommandError(f"git --git-dir /x: exit 128\n{stderr}")
+    monkeypatch.setattr(core, "run", fail)
+    run = {"card": "t_lens03", "base": "main", "tree_git_dir": "/x/.git", "worktree": "/x"}
+    assert pipeline.review_lenses(run) is None and logged == []
+
+
+def test_git_reads_the_lenses_in_the_c_locale(monkeypatch, logged):
+    """git's missing-file wording is matched in English: a translated git must not print it in another language."""
+    seen = []
+    monkeypatch.setenv("LANG", "de_DE.UTF-8")
+    monkeypatch.setenv("LC_MESSAGES", "de_DE.UTF-8")
+    monkeypatch.setattr(core, "run", lambda argv, env=None: seen.append(env) or "- care: be kind\n")
+    run = {"card": "t_lens04", "base": "main", "tree_git_dir": "/x/.git", "worktree": "/x"}
+    assert pipeline.review_lenses(run) == "- care: be kind\n"
+    [env] = seen
+    assert env["LC_ALL"] == "C" and env["GIT_CONFIG_GLOBAL"] == "/dev/null" and env["GIT_CONFIG_NOSYSTEM"] == "1"
