@@ -195,7 +195,7 @@ async def settle_edit(rid):
 
 async def handle(req):
     rid, kind = req["id"], req["kind"]
-    if kind in ("question", "permission") and time.time() - req.get("alive", req.get("created_at", 0)) > ALIVE_MAX:
+    if kind in ("question", "permission") and not req.get("held") and time.time() - req.get("alive", req.get("created_at", 0)) > ALIVE_MAX:
         # the hook stopped writing `alive`: it died without SIGTERM (a SIGTERM closes the request itself)
         await asyncio.to_thread(decisions.transition, rid, ("open", "answered"), "stale",
                                 outcome=STALE)

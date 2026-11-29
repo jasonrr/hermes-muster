@@ -719,6 +719,27 @@ def test_a_silent_hook_stales_the_request():
     assert not sent()
 
 
+def _flush_question(**fields):
+    """A question with no heartbeat, as the flush asks it, aged ten minutes."""
+    fields = {"questions": [question()], "choices": [["Alpha", "Beta"]], "tool": {"name": "AskUserQuestion"},
+              "run": {"repo": "o/r", "issue": 7, "branch": "muster/7", "pane": "p1", "kind": "issue"}, **fields}
+    req = decisions.create("question", "led1", **fields)
+    decisions.update(req["id"], created_at=time.time() - 600)
+    return req
+
+
+def test_a_held_question_without_a_heartbeat_is_presented_not_staled():
+    req = _flush_question(held=True)
+    run(gateway.scan())
+    assert status(req) == "open" and len(sent()) == 1
+
+
+def test_the_same_question_without_held_is_staled():
+    req = _flush_question()
+    run(gateway.scan())
+    assert status(req) == "stale" and not sent()
+
+
 def test_a_recent_heartbeat_keeps_it():
     req = ask(alive=time.time() - 20)
     run(gateway.scan())

@@ -3,7 +3,8 @@
 One JSON file per request in <data dir>/decisions/<id>.json (the fields are in
 docs/plans/2026-10-08-actionable-decisions.md). Every status change goes through transition,
 which holds a per-request flock and refuses a move from the wrong status: that refusal is the
-guard against a double click or a replayed callback. A request that reaches done, failed or
+guard against a double click or a replayed callback. `held`: a question asked by the flush (muster.pipeline),
+which writes no alive heartbeat and is never staled for one. A request that reaches done, failed or
 stale moves to decisions/archive/, where load and for_ledger still find it.
 """
 

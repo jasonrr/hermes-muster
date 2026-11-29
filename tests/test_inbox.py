@@ -121,6 +121,27 @@ def test_show_prints_the_request(home, capsys):
     assert json.loads(run(capsys, "decisions", "show", rid)[1])["id"] == rid
 
 
+def held():
+    q = {"text": "Retry?", "header": "R", "multi": False, "options": [{"label": "Retry"}, {"label": "Stop"}]}
+    req = decisions.create("question", "t_1", questions=[q], choices=[["Retry", "Stop"]], held=True)
+    decisions.update(req["id"], created_at=time.time() - 600)
+    return req
+
+
+def test_a_held_question_is_not_staled_for_a_missing_heartbeat(home):
+    req = held()
+    assert inbox.stale(decisions.load(req["id"])) is None
+    assert decisions.load(req["id"])["status"] == "open"
+
+
+@pytest.mark.parametrize("flag, value", [("--text", "go on"), ("--choice", "Retry")])
+def test_a_held_question_is_answered(home, capsys, flag, value):
+    rid = held()["id"]
+    run(capsys, "decisions", "answer", rid, flag, value)
+    got = decisions.load(rid)
+    assert got["status"] == "answered" and got["answer"] == {"Retry?": value}
+
+
 def test_a_stale_question_is_ended_not_answered(home, capsys):
     rid = question()["id"]
     decisions.update(rid, alive=time.time() - 3600)

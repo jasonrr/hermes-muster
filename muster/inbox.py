@@ -131,7 +131,7 @@ def show(args):
 
 def stale(req):
     """Why an open request must not be shown, else None; the request is ended first."""
-    if req["kind"] in ("question", "permission") and time.time() - req.get("alive", req.get("created_at", 0)) > gateway.ALIVE_MAX:
+    if req["kind"] in ("question", "permission") and not req.get("held") and time.time() - req.get("alive", req.get("created_at", 0)) > gateway.ALIVE_MAX:
         decisions.transition(req["id"], ("open", "answered"), "stale", outcome=STALE)
         return STALE
     if req["kind"] in ("build", "feedback") and (why := decisions.obsolete(req)):
