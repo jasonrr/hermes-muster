@@ -10,12 +10,17 @@ import json
 import os
 import re
 import stat
+import time
 from pathlib import Path
 
-from . import core, events, hosts, launcher, publish, roles, runs
+from . import adhoc, core, decisions, events, hosts, launcher, progress, publish, roles, runs, sandbox
 
 MODELS = ("haiku", "sonnet", "opus")
 MAX_ROUNDS = 3
+TASK_STEPS = ("coder", "review")
+QUESTION_HEADER = "Pipeline"
+CHOICES = ["Retry", "Skip", "Stop the pipeline"]
+OUTCOMES = {"skip": "Skipped", "stop": "Stopped", "retry": "Retrying", "note": "Retrying with your note"}
 FINDINGS_MAX = 64 * 1024  # bytes of a findings file muster will read
 FINDINGS_KEPT = 50  # findings kept from one file
 DEFAULT_LENSES = [["correctness", "attack logic, edge cases, restart and race paths; p1 = wrong behavior a real run hits."],
@@ -193,8 +198,6 @@ def new_state(tasks):
 
 def start_session(run, state, role, model, brief, out=None, label="run"):
     """A new session record, saved before anything starts, then launched. Returns the record."""
-    from . import adhoc  # lazy: adhoc imports pipeline lazily too
-
     card, directory = run["card"], runs.run_dir(run["card"])
     state["seq"] += 1
     # Unique per live session: two sessions of one run share its workspace.
@@ -212,8 +215,6 @@ def start_session(run, state, role, model, brief, out=None, label="run"):
 
 def ensure_sessions(run, state):
     """Bring every session whose prompt is not delivered to a delivered one. Safe to repeat; errors propagate."""
-    from . import adhoc  # lazy: adhoc imports pipeline lazily too
-
     card, directory = run["card"], runs.run_dir(run["card"])
 
     def save_rec(rec):  # rec is the same dict that sits in state["sessions"]
@@ -292,7 +293,8 @@ def begin(run, state):
 
 
 def advance(run):
-    """One flush's work for one pipeline run."""
+    """One flush's work for one pipeline run. A step failure never raises: it is recorded and the human is asked. A
+    host or git failure does (runs.flush logs it), and the next flush tries again."""
     card, directory = run["card"], runs.run_dir(run["card"])
     if not run.get("launched"):  # the launch command is still at work, or failed and blocked the card
         return
@@ -301,7 +303,291 @@ def advance(run):
             stack.enter_context(launcher.launch_lock(directory))
         except launcher.LaunchFailure:  # busy: a launch, recover or earlier flush holds it; the next flush tries
             return
+        run = runs.load(card)  # loaded by the flush before the lock: a recover may have saved a newer one since
         state = load(card)
         if state["step"] in ("finished", "stopped") or events.status(card) != "ready":
             return
-        ensure_sessions(run, state)
+        if state["decision"]:
+            return act(run, state)
+        if state["request"] and not answer(run, state):
+            return
+        if state["step"] in TASK_STEPS and state["tasks"][state["at"]]["state"] != "pending":
+            return next_task(run, state)  # a crash after a skip or a tick was saved
+        try:
+            if not state["sessions"] and state["step"] != "conclude":
+                return begin(run, state)
+            ensure_sessions(run, state)
+        except runs.ERRORS as error:
+            return stop(run, state, f"a session did not start: {adhoc.said(error)}")
+        if turn_ended(run, state):
+            STEPS[state["step"]](run, state)
+
+
+def turn_ended(run, state):
+    """True when every session is ready and its turn has ended. A host's status alone has read idle mid-work
+    (docs/learnings.md), so it also takes a Stop hook since the newest prompt, or IDLE_AFTER of readiness for a hook
+    that never ran."""
+    card = run["card"]
+    for rec in state["sessions"]:
+        agent = hosts.of(rec).agent(rec["pane"])
+        if agent is None or agent.get("agent") != core.adapter().KIND:
+            stop(run, state, "a session ended before its step was done")
+            return False
+        if agent.get("agent_status") == "blocked":
+            stop(run, state, "a session shows a dialog (an expired login?): look at its tab")
+            return False
+        if agent.get("agent_status") not in hosts.READY:
+            if state["idle_since"] is not None:
+                state["idle_since"] = None
+                save(card, state)
+            return False
+    if runs.owned(card):  # an event is queued: the drain runs first
+        return False
+    if progress.mtimes(card).get("stop", 0) >= state["sessions"][-1]["prompt"]["at"]:
+        return True
+    if state["idle_since"] is None:
+        state["idle_since"] = time.time()
+        save(card, state)
+        return False
+    return time.time() - state["idle_since"] >= adhoc.IDLE_AFTER
+
+
+def contract(run, role):
+    return roles.resolve({**run, "role": role})
+
+
+def coder_step(run, state):
+    card, directory = run["card"], runs.run_dir(run["card"])
+    task = state["tasks"][state["at"]]
+    if run["verify"] != task["verify"]:
+        run["verify"] = task["verify"]
+        core.save_json(directory / "run.json", run)
+    walls = contract(run, "coder")
+    if (reason := adhoc.blocked_reason(walls)) is not None:
+        return stop(run, state, f"the coder is blocked: {reason}")
+    try:
+        publish.guard(run)
+        publish.refuse_merged(run)
+        if task["base"] is None:
+            task["base"] = publish.head(run)
+            save(card, state)
+        publish.stage(run)
+    except core.LaunchError as error:
+        return stop(run, state, adhoc.said(error))
+    try:
+        sandbox.run(task["verify"], run["worktree"], walls, directory, "verify")
+    except (core.CommandError, OSError) as error:
+        publish.exclude_untracked(run)
+        tail = "\n".join("> " + line for line in str(error).strip().splitlines()[-40:])[:4000]
+        return fix(run, state, f"The check {task['verify']!r} failed. Its output ends:\n\n" + tail)
+    publish.exclude_untracked(run)
+    try:
+        publish.publish(run, message=f"Task {task['n']}: {task['title']}"[:72], draft=True,
+                        pr_body=checklist(state["tasks"]))
+    except (core.LaunchError, core.CommandError) as error:  # nothing to publish, or a refused push
+        return stop(run, state, f"publishing failed: {adhoc.last_line(error)}")
+    if publish.head(run) == task["base"]:
+        return stop(run, state, "the coder changed nothing for this task")
+    state.update(pr=publish.pr_url(run), feedback=None, note=None)
+    goto(run, state, "review")
+
+
+def review_step(run, state):
+    task = state["tasks"][state["at"]]
+    if (reason := adhoc.blocked_reason(contract(run, "reviewer"))) is not None:
+        return stop(run, state, f"the reviewer is blocked: {reason}")
+    found, why = read_findings(state["sessions"][0]["out"])
+    if why:
+        return stop(run, state, f"the reviewer left no usable findings: {why}")
+    task["p3"] = [f for f in found if f["severity"] == "p3"]
+    if blocking(found):
+        state["note"] = None
+        return fix(run, state, quoted(blocking(found)))
+    tick(run, state, task)
+
+
+def tick(run, state, task):
+    """The task is done. The outside effects come first and are idempotent, so a crash repeats them harmlessly."""
+    n = task["n"]
+    try:
+        publish.set_body(run, checklist([{**t, "state": "done"} if t is task else t for t in state["tasks"]]))
+        if task["p3"]:
+            publish.comment(run, comment(f"Task {n}: notes from the review, not fixed", task["p3"]), f"task-{n}-p3")
+    except (core.CommandError, core.LaunchError) as error:  # the next flush repeats the tick
+        runs.log(f"{run['card']} pipeline: task {n} not ticked yet: {error}")
+        return
+    task["state"] = "done"
+    state["note"] = None
+    save(run["card"], state)
+    next_task(run, state)
+
+
+STEPS = {"coder": coder_step, "review": review_step}
+
+
+def fix(run, state, feedback):
+    task = state["tasks"][state["at"]]
+    task["rounds"] += 1
+    state["feedback"] = feedback
+    save(run["card"], state)
+    # A crash here leaves the old step's idle sessions: the next flush judges that step again and counts one more
+    # round. Accepted: it errs toward asking the human sooner.
+    if task["rounds"] > MAX_ROUNDS:
+        stop(run, state, f"task {task['n']} is still failing after {MAX_ROUNDS} fix rounds")
+    else:
+        goto(run, state, "coder")
+
+
+def goto(run, state, step):
+    """A transition changes pipeline.json only; begin then starts the new step's sessions (advance repeats it)."""
+    close_sessions(run, state)
+    state["step"], state["idle_since"] = step, None
+    save(run["card"], state)
+    begin(run, state)
+
+
+def next_task(run, state):
+    tasks = state["tasks"]
+    state["at"] = next((i for i in range(state["at"], len(tasks)) if tasks[i]["state"] == "pending"), len(tasks))
+    if state["at"] == len(tasks):
+        return finish_tasks(run, state)
+    run["verify"] = tasks[state["at"]]["verify"]
+    core.save_json(runs.run_dir(run["card"]) / "run.json", run)
+    state["feedback"] = None
+    goto(run, state, "coder")
+
+
+def finish_tasks(run, state):
+    """Every task is done or skipped: the branch phase (Task 9 fills it)."""
+    state["at"] = len(state["tasks"])
+    goto(run, state, "branch-review")
+
+
+def where(state):
+    if state["step"] in TASK_STEPS:
+        task = state["tasks"][state["at"]]
+        return f"task {task['n']} ({task['title']})"
+    return "the branch review"
+
+
+def stop(run, state, why):
+    """Ask the human: a held question, then the page. The step and its sessions stay, so the human can look at the
+    tab. A request a crash left behind is adopted, never asked twice."""
+    if state["request"]:
+        return
+    card = run["card"]
+    state["why"] = why
+    save(card, state)
+    req = next((r for r in decisions.for_ledger(card, "question") if r.get("held")
+                and r["status"] in ("open", "answered") and r["questions"][0].get("header") == QUESTION_HEADER), None)
+    if req is None:
+        text = (f"The pipeline for {adhoc.said(run['title'], 120)} stopped at {where(state)}.\n\n{adhoc.said(why)}"
+                "\n\nRetry, skip, stop, or type a note to retry with it.")
+        # No core.display: the channel applies it to question text itself (channels/shared.py).
+        req = decisions.create(
+            "question", card, held=True, wait=None,
+            run={"repo": run["repo"], "pane": run.get("pane"), "kind": "adhoc", "branch": run["branch"]},
+            questions=[{"text": text, "header": QUESTION_HEADER, "multi": False, "options": [
+                {"label": "Retry",
+                 "description": "Run this step again in a fresh session. Type a note instead to retry with it."},
+                {"label": "Skip", "description": "Leave this unticked and go on. The pull request stays a draft."},
+                {"label": "Stop the pipeline", "description": "End the run here. The pull request stays a draft."}]}],
+            choices=[CHOICES])
+    state["request"] = req["id"]
+    save(card, state)
+    try:  # bridged: when muster's gateway shows the question itself, the wait card pings no one a second time
+        events.open_wait(runs.run_dir(card), run, f"The pipeline stopped at {where(state)}: {adhoc.said(why)}",
+                         f"{card}:pipeline:{req['id']}", bridged=True)
+    except runs.ERRORS as error:  # the request is saved and stands
+        runs.log(f"{card} pipeline: no wait card: {error}")
+
+
+def answer(run, state):
+    """Read the open request. True when it ended without an answer (bridge.settle stales it when someone types in
+    the pane): it is cleared and the sessions decide what happens next."""
+    card = run["card"]
+    try:
+        req = decisions.load(state["request"])
+    except FileNotFoundError:
+        req = None
+    if req is None or req["status"] not in ("open", "answered"):
+        state["request"] = state["why"] = None
+        events.close_wait(runs.run_dir(card), "pipeline")
+        save(card, state)
+        return True
+    if req["status"] == "open":
+        return False
+    values = list(req["answer"].values()) if isinstance(req.get("answer"), dict) else []
+    if len(values) != 1 or not isinstance(values[0], str):
+        runs.log(f"{card} pipeline: request {req['id']} has an answer of the wrong shape")
+        return False
+    state["decision"] = values[0]
+    save(card, state)  # from here a crash replays the action, never the question
+    decisions.transition(req["id"], ("answered",), "done", outcome=OUTCOMES[kind(values[0])])
+    act(run, state)
+    return False
+
+
+def kind(decision):
+    word = decision.strip().lower()
+    return {"skip": "skip", "stop": "stop", "stop the pipeline": "stop", "retry": "retry"}.get(word, "note")
+
+
+def act(run, state):
+    """Perform the human's saved decision. Safe to repeat."""
+    {"skip": skip, "stop": halt}.get(kind(state["decision"]), retry)(run, state)
+
+
+def skip(run, state):
+    task = state["tasks"][state["at"]]
+    try:
+        publish.discard(run)
+    except core.LaunchError as error:  # never go on to the next task over dirty files
+        events.close_wait(runs.run_dir(run["card"]), "pipeline")
+        state["decision"] = state["request"] = None
+        save(run["card"], state)
+        return stop(run, state, f"could not skip: {adhoc.said(error)}")
+    task["state"] = "skipped"
+    state["feedback"] = None
+    save(run["card"], state)
+    if state["pr"]:
+        try:
+            publish.set_body(run, checklist(state["tasks"]))
+        except (core.CommandError, core.LaunchError) as error:
+            runs.log(f"{run['card']} pipeline: body not updated after the skip: {error}")
+    answered(run, state)
+    next_task(run, state)
+
+
+def halt(run, state):
+    card = run["card"]
+    close_sessions(run, state)
+    if events.status(card) == "ready":
+        pr = f"The pull request stays a draft: {state['pr']}" if state["pr"] else "No pull request was opened."
+        core.kanban("block", "--kind", "needs_input", card, f"The pipeline was stopped by the human at {where(state)}. {pr}")
+    state["step"] = "stopped"
+    answered(run, state)
+
+
+def retry(run, state):
+    decision = state["decision"]
+    state["note"] = None if kind(decision) == "retry" else adhoc.said(decision, 2000)
+    role = {"coder": "coder", "review": "reviewer"}.get(state["step"])
+    if role:
+        note = Path(contract(run, role)["blocked"])
+        if note.is_symlink() or note.is_file():
+            note.unlink()  # a symlink itself, never its target
+    if state["step"] == "coder":
+        task = state["tasks"][state["at"]]
+        task["rounds"] = min(task["rounds"], MAX_ROUNDS)  # one more round
+        state["feedback"] = state["feedback"] or "> " + adhoc.said(state["why"] or "")  # why the last attempt stopped
+    answered(run, state)
+    goto(run, state, state["step"])
+
+
+def answered(run, state):
+    """The common ending of an answer, after the action's own saved changes and before goto or next_task, whose
+    crash windows advance repairs."""
+    events.close_wait(runs.run_dir(run["card"]), "pipeline")
+    state.update(request=None, why=None, decision=None)
+    save(run["card"], state)

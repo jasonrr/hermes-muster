@@ -265,6 +265,17 @@ def last_line(error):
     return said((str(error).strip().splitlines() or ["no output"])[-1])
 
 
+def blocked_reason(contract):
+    """The first line of the role's blocked note ("(no reason given)" when empty), or None without one. Never
+    through a symlink: muster can read what the role cannot, and this text reaches a chat."""
+    blocked = Path(contract["blocked"])
+    if not blocked.is_file() or blocked.is_symlink():
+        return None
+    with open(blocked, errors="replace") as note:
+        lines = note.read(4096).strip().splitlines()
+    return said(lines[0]) if lines else "(no reason given)"  # an empty note is still a block
+
+
 def finish(run):
     """A role run's end check: (result, None) once its contract's `done` holds, else (None, why).
 
@@ -276,12 +287,8 @@ def finish(run):
     answering before the verify command raises, as verify does: unknown is never success, and the flush retries.
     """
     contract = roles.resolve(run)
-    blocked = Path(contract["blocked"])
-    # Never through a symlink: muster can read what the role cannot, and this text reaches a chat.
-    if blocked.is_file() and not blocked.is_symlink():
-        with open(blocked, errors="replace") as note:
-            lines = note.read(4096).strip().splitlines()
-        reason = said(lines[0]) if lines else "(no reason given)"  # an empty note is still a block
+    reason = blocked_reason(contract)
+    if reason is not None:
         return None, f"the {run['role']} is blocked: {reason}"
     if contract["done"] == "report":
         missing = []
@@ -372,7 +379,7 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
     plan: a plan file run as a pipeline (muster.pipeline) instead of a brief: a walled coder, the plan's first task.
     Raises LaunchError. After the card exists, a failed step blocks it, which pings the human and wakes the agent.
     """
-    from . import pipeline  # lazy: pipeline imports adhoc lazily too
+    from . import pipeline  # lazy: pipeline imports adhoc at module level
 
     clone = Path(clone).expanduser().resolve()
     if not BRANCH.fullmatch(branch):
@@ -501,7 +508,7 @@ def recover(card, resend=False, adopt=False):
             step = "card"
             status = launcher.recoverable(card)
             if run.get("pipeline"):
-                from . import pipeline  # lazy: pipeline imports adhoc lazily too
+                from . import pipeline  # lazy: pipeline imports adhoc at module level
 
                 step = "launch"  # a launch that failed before its first session: launched is false, the flush waits
                 pipeline.begin(run, pipeline.load(card))
