@@ -110,6 +110,11 @@ Still open:
 - T8 commit a3e4205 — deviation: review found four crash-replay gaps (page not retried, an answered request adopted later, a stop cut by the card gate, `at` saved before `step`); fixed in T9's commit — parked: none
 - T9 commit 09bafb7 — deviation: a Retry after the round limit was hit from the review step starts a coder, not the reviewer (a plan gap); the T8 fixes landed here — parked: none
 - T10 commit b3ac13d — deviation: README unchanged (it never mentions roles); written before T9 landed, checked by the controller — parked: none
+- review commit 9860758 — deviation: the branch review's fixes: a findings file that is a FIFO or deeply nested no longer hangs or aborts the flush; a branch fix that changes nothing asks instead of handing back; a pipeline run's wait card is the pipeline's alone; branch reviewers' blocked notes count; a pull request closed by hand asks; `recover` honours `--resend` and `--adopt`; Verify is the first code span, fences follow their length, a task ends at the next h2 — parked: https://github.com/jasonrr/hermes-muster/issues/103 https://github.com/jasonrr/hermes-muster/issues/104 https://github.com/jasonrr/hermes-muster/issues/105
+- review commit 8a12eaa — deviation: Skip sets the step's uncommitted work aside as a patch in the run's folder (git writes it, whatever the bytes) — parked: none
+- P2-T1 commit 8635489 — deviation: none; the live wall test ran (3 passed) — parked: none
+- P2-T2 commit 27f0109 — deviation: the plan's commit may hold only the plan and the design (anything else under docs/plans is sent back to the planner); checklist titles are code spans; follow-up 70989de: a Skip at the plan review survives a crash or a failed publish, and a plan of that name already on the base is refused — parked: a Retry after a failed plan publish re-runs both plan reviewers (https://github.com/jasonrr/hermes-muster/issues/104)
+- P2-T3 commit 2056e88 — deviation: the controller corrected one sentence (Skip with no plan yet ends the run) — parked: none
 
 ## First real run (2026-11-28)
 
@@ -128,3 +133,13 @@ What it showed:
 - `publish.stage` failed once the repo ignored a path muster had listed to leave out; fixed with a real-repo test.
 - A repo Claude Code has never opened shows its trust dialog at the first session; the launch stops as setup
   trouble, and `recover` resumes it once the dialog is answered in the pane.
+
+## Second real run: from a design (2026-11-28)
+
+`muster launch --design` on the same throwaway repo, with a 20-line approved design for a word counter (a function,
+then its command line): jasonrr/muster-pipeline-scratch pull request 2. Nobody touched it. In 8.6 minutes the planner
+(opus) wrote a two-task plan, the two plan reviewers passed it with one p3 note (posted on the pull request), muster
+committed the design and the plan as `plan: 2026-11-28-wordcount`, both tasks were built and reviewed first time, two
+branch reviewers passed the branch, and the pull request was marked ready: 10 sessions, about 1.50 US dollars at
+assumed list prices, of which the planner was 0.43 and the two plan reviewers 0.39.
+
