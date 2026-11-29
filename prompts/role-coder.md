@@ -18,7 +18,8 @@ Before you end a turn, run this yourself from the worktree root and make it pass
     $verify
 
 When you end a turn, muster runs the same command inside the same walls. If it passes, muster commits every
-change you made, pushes `$branch` and opens the pull request into `$base`. Files that were untracked before you
+change you made, pushes `$branch` and opens the pull request into `$base`. A deleted file is a change too: to take
+a file out of the branch, delete it from the worktree; you need no git command. Files that were untracked before you
 started (a `.venv`, a `uv.lock`) are never published: leave them alone. If it fails, nothing is published,
 nothing tells you, and the human is paged. Leave no file in the worktree that should not be in the pull request,
 and no git repository inside it.
