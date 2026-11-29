@@ -8,11 +8,13 @@ reads only the clone's own config. Every step reads state first, so a replayed f
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 from . import config, core, runs
 
 SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "diff.ignoreSubmodules=all"]
+COMMENT_MAX = 60000  # GitHub refuses a comment over 65,536 characters
 HELPER = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
 
 
@@ -111,6 +113,11 @@ def discard(run):
     they survive. guard first, as every muster git command on a role worktree."""
     guard(run)
     stage(run)
+    dropped = core.run([*git_of(run), "diff", "--cached", "--binary", "HEAD"], env=repo_only_env())
+    if dropped:  # set aside, never lost: the human may have wanted a line of it
+        directory = runs.run_dir(run["card"])
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / f"discarded-{int(time.time())}.patch").write_text(dropped)
     core.run([*git_of(run), "reset", "-q", "--hard", "HEAD"], env=repo_only_env())
 
 
@@ -156,7 +163,9 @@ def comment(run, text, marker):
         raise core.LaunchError(f"bad comment marker: {marker[:50]}")
     line = f"<!-- muster:{marker} -->"
     url, now = view(run, "comments")
-    if not any(line in c["body"] for c in now["comments"]):
+    if not any(c["body"].rstrip().endswith(line) for c in now["comments"]):  # our marker is the last line
+        if len(text) > COMMENT_MAX:
+            text = text[:COMMENT_MAX] + "\n\n(cut: too long for one comment)"
         core.run(["gh", "pr", "comment", url, "-R", run["repo"], "--body", f"{text}\n\n{line}"], env=bot_env())
 
 

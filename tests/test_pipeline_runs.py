@@ -212,3 +212,26 @@ def test_a_stop_on_a_ready_pipeline_run_is_delivered_without_the_finish(board, c
     runs.drain(card)
     assert runs.pending(card) == [] and board["cards"][card] == "ready"
     assert not [c for c in board["calls"][before:] if c[:2] == ["hermes", "kanban"] and c[4] in ("block", "complete")]
+
+
+def test_recover_passes_resend_and_adopt_to_a_session_whose_prompt_is_not_delivered(board, clone, srt, tmp_path,
+                                                                                    monkeypatch):
+    board["world"].start = "timeout"
+    with pytest.raises(core.LaunchError):
+        launch(clone, tmp_path)
+    [card] = [c for c in board["cards"]]
+    board["world"].start = "ready"
+    seen = []
+    real = pipeline.ensure_sessions
+    monkeypatch.setattr(pipeline, "ensure_sessions", lambda run, state: (
+        seen.append([(r.get("resend"), r.get("adopt")) for r in state["sessions"]]), real(run, state))[1])
+    assert adhoc.recover(card, resend=True, adopt=True) == 0
+    assert seen == [[(True, True)]]
+
+
+def test_recover_marks_a_run_launched_when_no_session_needed_launching(board, clone, srt, tmp_path):
+    card = launch(clone, tmp_path)["card"]
+    run = runs.load(card)
+    core.save_json(runs.run_dir(card) / "run.json", {**run, "launched": False})  # a crash before launched was saved
+    assert adhoc.recover(card) == 0
+    assert runs.load(card)["launched"] is True

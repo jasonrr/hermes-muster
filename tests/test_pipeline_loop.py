@@ -12,13 +12,14 @@ import muster.adhoc as adhoc
 import muster.core as core
 import muster.decisions as decisions
 import muster.events as events
+import muster.launcher as launcher
 import muster.pipeline as pipeline
 import muster.progress as progress
 import muster.publish as publish
 import muster.runs as runs
 import muster.sandbox as sandbox
 from tests.test_role_runs import srt  # noqa: F401 - fixture
-from tests.test_runs import board, clone  # noqa: F401 - fixtures
+from tests.test_runs import board, clone, fire  # noqa: F401 - fixtures
 
 PLAN = """# A plan
 
@@ -556,3 +557,63 @@ def test_a_task_step_past_the_last_task_moves_to_the_branch_phase(pipe, monkeypa
     monkeypatch.setattr(pipeline, "finish_tasks", lambda run, state: seen.append(state["at"]))
     advance(pipe)
     assert seen == [2]
+
+
+def test_a_prompt_event_leaves_the_pipelines_wait_card_alone(pipe, monkeypatch):
+    stuck(pipe)  # the wait card is open
+    seen = []
+    monkeypatch.setattr(events, "close_wait", lambda *a, **kw: seen.append(a))
+    fire(monkeypatch, "prompt", card=pipe["card"])
+    assert runs.pending(pipe["card"])  # a PostToolUse of another session is queued
+    runs.drain(pipe["card"])
+    assert runs.pending(pipe["card"]) == [] and seen == []
+
+
+def test_every_new_step_starts_without_either_blocked_note_and_never_follows_a_link(pipe):
+    r = run(pipe)
+    coder, reviewer = (Path(pipeline.contract(r, role)["blocked"]) for role in ("coder", "reviewer"))
+    target = coder.parent / "target.txt"
+    target.write_text("keep")
+    reviewer.parent.mkdir(parents=True, exist_ok=True)
+    coder.symlink_to(target)
+    reviewer.write_text("stale")
+    with launcher.launch_lock(runs.run_dir(pipe["card"])):
+        pipeline.goto(r, state(pipe), "coder")
+    assert not coder.is_symlink() and not reviewer.exists() and target.read_text() == "keep"
+
+
+def test_a_note_typed_for_one_task_does_not_reach_the_next_task(pipe):
+    s = state(pipe)
+    s["note"], s["tasks"][0]["state"] = "typed for task one", "skipped"
+    pipeline.save(pipe["card"], s)
+    advance(pipe)
+    assert state(pipe)["at"] == 1 and state(pipe)["note"] is None and "typed for task one" not in brief(pipe)
+
+
+def test_a_tick_on_a_pull_request_closed_by_hand_asks_the_human(pipe, monkeypatch):
+    def gone(run, text):
+        raise core.LaunchError("the run has no open pull request")
+    monkeypatch.setattr(publish, "set_body", gone)
+    to_review(pipe)
+    findings(pipe)
+    settle(pipe)
+    [req] = requests(pipe)
+    assert "the run has no open pull request" in req["questions"][0]["text"]
+    assert state(pipe)["tasks"][0]["state"] == "pending"
+
+
+def test_a_tick_that_gh_briefly_refuses_is_repeated(pipe, monkeypatch):
+    def flaky(run, text):
+        raise core.CommandError("gh pr view: exit 1")
+    monkeypatch.setattr(publish, "set_body", flaky)
+    to_review(pipe)
+    findings(pipe)
+    settle(pipe)
+    assert requests(pipe) == [] and state(pipe)["tasks"][0]["state"] == "pending"
+
+
+def test_the_skip_option_says_what_happens_to_the_uncommitted_changes(pipe):
+    stuck(pipe)
+    options = requests(pipe)[0]["questions"][0]["options"]
+    assert options[1]["description"] == ("Leave this unticked and go on; this step's uncommitted changes are set aside "
+                                         "as a patch in the run's folder. The pull request stays a draft.")

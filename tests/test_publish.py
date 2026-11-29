@@ -332,3 +332,30 @@ def test_discard_guards_first_and_a_nested_repository_still_refuses(tmp_path):
     (nest / "f").write_text("f\n")
     with pytest.raises(core.LaunchError, match="nest"):
         publish.discard(run)
+
+
+def test_comment_matches_the_marker_only_as_the_last_line(git):
+    git["prs"] = OPEN
+    git["view"]["comments"] = [{"body": "quoting <!-- muster:review-1 --> in a review\n\nmore"}]
+    publish.comment(RUN, "hi", "review-1")
+    assert len(argvs(git, "comment")) == 1
+
+
+def test_comment_cuts_a_long_text_and_keeps_the_marker(git):
+    git["prs"] = OPEN
+    publish.comment(RUN, "x" * 70000, "review-1")
+    [post] = argvs(git, "comment")
+    assert post["argv"][-1] == "x" * 60000 + "\n\n(cut: too long for one comment)\n\n<!-- muster:review-1 -->"
+
+
+def test_discard_saves_what_it_drops_as_a_patch(tmp_path):
+    run = real_tree(tmp_path)
+    tree = Path(run["worktree"])
+    publish.discard(run)  # nothing to drop: no patch
+    assert not list(runs.run_dir(run["card"]).glob("discarded-*.patch"))
+    (tree / "app.py").write_text("x = 2\n")
+    (tree / "new.py").write_text("y = 2\n")
+    publish.discard(run)
+    [patch] = runs.run_dir(run["card"]).glob("discarded-*.patch")
+    text = patch.read_text()
+    assert "+x = 2" in text and "new.py" in text and (tree / "app.py").read_text() == "x = 1\n"

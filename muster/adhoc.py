@@ -116,7 +116,8 @@ def deliver(run, entry):
         events.review(card, entry["proposal"], run.get("title"))
         return None  # wake only: Hermes retries the wake itself, and there is no ping to ack
     if event == "prompt":
-        events.close_wait(directory, event)
+        if not run.get("pipeline"):  # a pipeline owns its wait card (pipeline.page, answered)
+            events.close_wait(directory, event)
         return None
     clear_dead_claim(directory)
     if event == "notification":
@@ -512,7 +513,14 @@ def recover(card, resend=False, adopt=False):
 
                 step = "launch"  # a launch that failed before its first session: launched is false, the flush waits
                 pipeline.begin(run, pipeline.load(card))
-                pipeline.ensure_sessions(run, pipeline.load(card))
+                state = pipeline.load(card)
+                for rec in state["sessions"]:  # launcher.ensure reads these keys, as for any run
+                    if (rec.get("prompt") or {}).get("state") not in hosts.DELIVERED:
+                        rec["resend"] = rec.get("resend", False) or resend
+                        rec["adopt"] = rec.get("adopt", False) or adopt
+                pipeline.ensure_sessions(run, state)
+                run["launched"] = True  # a crash between "prompt delivered" and this save left nothing to advance it
+                core.save_json(directory / "run.json", run)
                 if status == "blocked":
                     core.kanban("unblock", card)
                 print(json.dumps({"card": card, "state": "resumed; the flush advances the pipeline"}))

@@ -155,3 +155,43 @@ def test_comment():
     f = [dict(F[0], summary="uses `x` @bob")]
     assert pipeline.comment("Title", f) == "Title\n\n```text\np1 a.py:1: uses 'x' @bob Scenario: C\n```"
     assert pipeline.comment("Title", []) == "Title\n\nNo findings."
+
+
+def test_read_findings_does_not_block_on_a_fifo(tmp_path):
+    fifo = tmp_path / "f.json"
+    os.mkfifo(fifo)
+    assert pipeline.read_findings(str(fifo)) == (None, "no findings file was written")
+
+
+def test_read_findings_survives_deep_nesting(tmp_path):
+    path = write_findings(tmp_path, "[" * 60000)
+    assert pipeline.read_findings(path) == (None, "the findings file is not in the asked shape")
+
+
+def test_read_findings_strings_are_safe_arguments_and_encodable(tmp_path):
+    entry = {"severity": "p1", "summary": "a\x00b " + chr(0xD800) + " c", "where": "x\x00"}
+    [got], why = pipeline.read_findings(write_findings(tmp_path, json.dumps({"findings": [entry]})))
+    assert why is None and got["where"] == "x" and "\0" not in got["summary"]
+    got["summary"].encode("utf-8")
+    assert got["summary"].startswith("ab ") and got["summary"].endswith(" c")
+
+
+def test_parse_verify_is_the_first_code_span():
+    def verify(line):
+        return pipeline.parse(f"## Task 1\n**T**\n**Verify:** {line}\n")[0]["verify"]
+    assert verify("`make test` and then `make lint`") == "make test"
+    assert verify("`pytest -q` (expect `3 passed`)") == "pytest -q"
+    assert verify("make test") == "make test"
+
+
+def test_parse_a_longer_fence_is_closed_only_by_an_equal_or_longer_one():
+    text = "## Task 1\n**T**\n````\n```\n````\n**Verify:** x\n## Task 2\n**T**\n**Verify:** y\n"
+    assert [t["n"] for t in pipeline.parse(text)] == [1, 2]
+    text = "## Task 1\n**T**\n~~~~\n**Verify:** hidden\n~~~\n**Verify:** hidden\n~~~~\n**Verify:** shown\n"
+    assert pipeline.parse(text)[0]["verify"] == "shown"
+
+
+def test_parse_a_task_ends_at_any_h2():
+    text = "## Task 1\n**T**\n**Verify:** x\nbody\n\n## Deviations\nnot for the coder\n"
+    [task] = pipeline.parse(text)
+    assert task["text"].endswith("body") and "Deviations" not in task["text"]
