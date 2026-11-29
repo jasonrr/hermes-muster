@@ -18,6 +18,7 @@ from . import adhoc, core, decisions, events, hosts, launcher, progress, publish
 MODELS = ("haiku", "sonnet", "opus")
 MAX_ROUNDS = 3
 TASK_STEPS = ("coder", "review")
+BRANCH_STEPS = ("branch-review", "branch-fix", "branch-rereview")
 QUESTION_HEADER = "Pipeline"
 CHOICES = ["Retry", "Skip", "Stop the pipeline"]
 OUTCOMES = {"skip": "Skipped", "stop": "Stopped", "retry": "Retrying", "note": "Retrying with your note"}
@@ -33,6 +34,10 @@ _VERIFY = re.compile(r"^\s*(?:-\s*)?\*\*Verify:\*\*\s*(.+)$")
 _LENS = re.compile(r"^- ([a-z][a-z0-9-]*):\s*(.+)$")
 _SEVERITY = ("p1", "p2", "p3")
 _NOTE = "\n\n## A note from the human\n\n"
+FIX_TEXT = "Fix the branch review's p1 findings below, and nothing else. Every task's check must still pass."
+HANDBACK = ("The plan's tasks are built and reviewed, and the pull request is open. Do nothing now: end your turn. If the "
+            "human sends feedback later, make exactly that change. Muster then runs every task's check and publishes "
+            "your change itself.")
 
 
 def _outside_fences(lines):
@@ -253,22 +258,33 @@ def ensure_sessions(run, state):
 
 def close_sessions(run, state):
     """Close every session's tab. A tab that will not close must not stop the pipeline."""
-    for rec in state["sessions"]:
+    close_tabs(run, state["sessions"])
+    state["sessions"] = []
+    save(run["card"], state)
+
+
+def close_tabs(run, recs):
+    for rec in recs:
         if rec.get("pane"):
             try:
                 hosts.of(rec).close_tab(rec["pane"])
             except core.CommandError as error:
                 runs.log(f"{run['card']} pipeline: could not close pane {rec['pane']}: {error}")
-    state["sessions"] = []
-    save(run["card"], state)
+
+
+def review_lenses(run):
+    """docs/review-lenses.md at origin/<base>, or None when the repo has none. Never the worktree's copy: the coder
+    could have edited that."""
+    try:
+        return core.run([*publish.git_of(run), "show", f"origin/{run['base']}:docs/review-lenses.md"],
+                        env=publish.repo_only_env())
+    except core.CommandError:
+        return None
 
 
 def lens_text(run):
-    """docs/review-lenses.md at origin/<base>, never the worktree's copy: the coder could have edited that."""
-    try:
-        text = core.run([*publish.git_of(run), "show", f"origin/{run['base']}:docs/review-lenses.md"],
-                        env=publish.repo_only_env())
-    except core.CommandError:  # the repo has none
+    text = review_lenses(run)
+    if text is None:
         return "\n".join(f"- {name}: {charter}" for name, charter in DEFAULT_LENSES)
     return text[:8000]
 
@@ -276,9 +292,18 @@ def lens_text(run):
 def begin(run, state):
     """Start what the current step needs and state["sessions"] lacks: the only place sessions start, so calling it
     again repairs a crash between "step saved" and "session started"."""
+    step, directory = state["step"], runs.run_dir(run["card"])
+    if step == "branch-review":  # side by side, read-only; sessions[i] reviews through lenses[i]
+        for i in range(len(state["sessions"]), len(state["lenses"])):
+            lens = state["lenses"][i]
+            out = directory / "scratch" / f"findings-{lens[0]}.json"
+            out.unlink(missing_ok=True)
+            start_session(run, state, "reviewer", roles.reviewer_model(run["repo"]),
+                          branch_brief(lens, run["base"], str(out), state["note"]), out=str(out),
+                          label=f"branch-{lens[0]}")
+        return
     if state["sessions"]:
         return
-    step, directory = state["step"], runs.run_dir(run["card"])
     if step == "coder":
         task = state["tasks"][state["at"]]
         start_session(run, state, "coder", task["model"], coder_brief(task, state["feedback"], state["note"]),
@@ -290,6 +315,24 @@ def begin(run, state):
         start_session(run, state, "reviewer", roles.reviewer_model(run["repo"]),
                       reviewer_brief(task, task["base"], str(out), lens_text(run), state["note"]), out=str(out),
                       label=f"t{task['n']}-reviewer")
+    elif step == "branch-fix":
+        start_session(run, state, "coder", "sonnet", coder_brief({"text": FIX_TEXT}, state["feedback"], state["note"]),
+                      label="branch-coder")
+    elif step == "branch-rereview":
+        out = directory / "scratch" / "findings-rereview.json"
+        out.unlink(missing_ok=True)
+        task = {"text": "Confirm each finding below is fixed by this change, and that the change breaks nothing "
+                        "else.\n\n" + state["feedback"]}
+        start_session(run, state, "reviewer", roles.reviewer_model(run["repo"]),
+                      reviewer_brief(task, state["rereview_base"], str(out), lens_text(run), state["note"]),
+                      out=str(out), label="branch-rereview")
+    elif step == "conclude" and not skipped(state):
+        # The standby coder: its pane is the one a send-back reaches, and adhoc.deliver publishes the revision
+        # after run["verify"], every done task's check.
+        verifies = dict.fromkeys(t["verify"] for t in state["tasks"] if t["state"] == "done")
+        run["verify"] = " && ".join(f"( {v} )" for v in verifies)
+        core.save_json(directory / "run.json", run)
+        start_session(run, state, "coder", "sonnet", HANDBACK, label="handback")
 
 
 def advance(run):
@@ -305,16 +348,29 @@ def advance(run):
             return
         run = runs.load(card)  # loaded by the flush before the lock: a recover may have saved a newer one since
         state = load(card)
-        if state["step"] in ("finished", "stopped") or events.status(card) != "ready":
+        if state["step"] in ("finished", "stopped"):
             return
-        if state["decision"]:
+        if state["decision"]:  # before the card's status: a stop that blocked the card, then crashed, finishes
             return act(run, state)
+        status = events.status(card)
+        if state["step"] == "conclude" and (status == "done" or status == "blocked" and skipped(state)):
+            state["step"] = "finished"  # a crash after complete or the block, before this save
+            save(card, state)
+            return
+        if status != "ready":
+            return
         if state["request"] and not answer(run, state):
             return
-        if state["step"] in TASK_STEPS and state["tasks"][state["at"]]["state"] != "pending":
+        tasks = state["tasks"]
+        if state["step"] in TASK_STEPS and (state["at"] >= len(tasks) or tasks[state["at"]]["state"] != "pending"):
             return next_task(run, state)  # a crash after a skip or a tick was saved
+        if state["branch_skipped"] and state["step"] in BRANCH_STEPS:
+            return goto(run, state, "conclude")  # a crash after a branch skip was saved
+        if state["step"] == "conclude" and skipped(state):
+            return conclude_step(run, state)  # no session to wait for
         try:
-            if not state["sessions"] and state["step"] != "conclude":
+            lacking = state["step"] == "branch-review" and len(state["sessions"]) < len(state["lenses"])
+            if not state["sessions"] or lacking:
                 return begin(run, state)
             ensure_sessions(run, state)
         except runs.ERRORS as error:
@@ -422,7 +478,89 @@ def tick(run, state, task):
     next_task(run, state)
 
 
-STEPS = {"coder": coder_step, "review": review_step}
+def branch_review_step(run, state):
+    found = []
+    for (name, _), rec in zip(state["lenses"], state["sessions"]):
+        some, why = read_findings(rec["out"])
+        if why:
+            return stop(run, state, f"the {name} reviewer left no usable findings: {why}")
+        found += [{**f, "summary": f"[{name}] {f['summary']}"} for f in some]
+    publish.comment(run, comment("Branch review", found), "branch-review")
+    p1s = [f for f in found if f["severity"] == "p1"]
+    if not p1s or state["branch_fixed"]:
+        return goto(run, state, "conclude")
+    state["feedback"], state["note"] = quoted(p1s), None
+    goto(run, state, "branch-fix")
+
+
+def branch_fix_step(run, state):
+    card, directory = run["card"], runs.run_dir(run["card"])
+    walls = contract(run, "coder")
+    if (reason := adhoc.blocked_reason(walls)) is not None:
+        return stop(run, state, f"the coder is blocked: {reason}")
+    try:
+        publish.guard(run)
+        publish.refuse_merged(run)
+        publish.stage(run)
+    except core.LaunchError as error:
+        return stop(run, state, adhoc.said(error))
+    for task in (t for t in state["tasks"] if t["state"] == "done"):
+        try:
+            sandbox.run(task["verify"], run["worktree"], walls, directory, "verify")
+        except (core.CommandError, OSError) as error:  # one fix round only: the human chooses
+            publish.exclude_untracked(run)
+            return stop(run, state, f"after the branch fix, the check of task {task['n']} failed: "
+                                    f"{adhoc.last_line(error)}")
+    publish.exclude_untracked(run)
+    if state["rereview_base"] is None:
+        state["rereview_base"] = publish.head(run)
+        save(card, state)
+    try:
+        publish.publish(run, message="Fix the branch review's p1 findings", draft=True,
+                        pr_body=checklist(state["tasks"]))
+    except (core.LaunchError, core.CommandError) as error:
+        return stop(run, state, f"publishing failed: {adhoc.last_line(error)}")
+    state["branch_fixed"] = True
+    save(card, state)
+    goto(run, state, "conclude" if publish.head(run) == state["rereview_base"] else "branch-rereview")
+
+
+def branch_rereview_step(run, state):
+    found, why = read_findings(state["sessions"][0]["out"])
+    if why:
+        return stop(run, state, f"the re-reviewer left no usable findings: {why}")
+    # What it still finds is left to the coordinator and the human: one fix round, one re-review.
+    publish.comment(run, comment("Re-review after the branch fix", found), "branch-rereview")
+    goto(run, state, "conclude")
+
+
+def skipped(state):
+    """What was skipped, in words ("task 1", "tasks 1, 3 and the branch review"), or ""."""
+    nums = [str(t["n"]) for t in state["tasks"] if t["state"] == "skipped"]
+    words = [("task " if len(nums) == 1 else "tasks ") + ", ".join(nums)] if nums else []
+    return " and ".join(words + (["the branch review"] if state["branch_skipped"] else []))
+
+
+def conclude_step(run, state):
+    """Hand the pull request back: finished as a build is, or left a draft on a blocked card when work was skipped.
+    The outside move comes first and reads the card's status, so a crash before the save is repaired by advance."""
+    card = run["card"]
+    if what := skipped(state):
+        if events.status(card) == "ready":
+            core.kanban("block", "--kind", "needs_input", card, f"The pipeline finished with {what} skipped, so the "
+                        f"pull request stays a draft: {state['pr'] or 'none was opened'}")
+    else:
+        publish.ready(run)  # CommandError propagates: unknown is never success, the next flush tries again
+        pr, why = adhoc.verify(run)
+        if why:
+            return stop(run, state, f"the pull request is not finished: {why}")
+        adhoc.complete(run, pr)  # the standby session stays open: it is run["launch"], the pane a send-back reaches
+    state["step"] = "finished"
+    save(card, state)
+
+
+STEPS = {"coder": coder_step, "review": review_step, "branch-review": branch_review_step,
+         "branch-fix": branch_fix_step, "branch-rereview": branch_rereview_step, "conclude": conclude_step}
 
 
 def fix(run, state, feedback):
@@ -439,10 +577,13 @@ def fix(run, state, feedback):
 
 
 def goto(run, state, step):
-    """A transition changes pipeline.json only; begin then starts the new step's sessions (advance repeats it)."""
-    close_sessions(run, state)
-    state["step"], state["idle_since"] = step, None
+    """A transition changes pipeline.json only; begin then starts the new step's sessions (advance repeats it). The
+    step, and any "at" the caller changed, land in one save with the sessions cleared: a crash after it leaves only
+    the old tabs open, never a new step judged by the old sessions."""
+    old = state["sessions"]
+    state.update(step=step, idle_since=None, sessions=[])
     save(run["card"], state)
+    close_tabs(run, old)
     begin(run, state)
 
 
@@ -458,13 +599,16 @@ def next_task(run, state):
 
 
 def finish_tasks(run, state):
-    """Every task is done or skipped: the branch phase (Task 9 fills it)."""
+    """Every task is done or skipped: the branch review, or straight to the end when nothing was built."""
     state["at"] = len(state["tasks"])
+    if not any(t["state"] == "done" for t in state["tasks"]):
+        return goto(run, state, "conclude")
+    state["lenses"] = lenses(review_lenses(run))
     goto(run, state, "branch-review")
 
 
 def where(state):
-    if state["step"] in TASK_STEPS:
+    if state["step"] in TASK_STEPS and state["at"] < len(state["tasks"]):
         task = state["tasks"][state["at"]]
         return f"task {task['n']} ({task['title']})"
     return "the branch review"
@@ -473,13 +617,15 @@ def where(state):
 def stop(run, state, why):
     """Ask the human: a held question, then the page. The step and its sessions stay, so the human can look at the
     tab. A request a crash left behind is adopted, never asked twice."""
-    if state["request"]:
-        return
     card = run["card"]
+    if state["request"]:
+        page(run, state)
+        return
     state["why"] = why
     save(card, state)
+    # Only an open one: an answered one is an earlier stop's, whose answer act already used.
     req = next((r for r in decisions.for_ledger(card, "question") if r.get("held")
-                and r["status"] in ("open", "answered") and r["questions"][0].get("header") == QUESTION_HEADER), None)
+                and r["status"] == "open" and r["questions"][0].get("header") == QUESTION_HEADER), None)
     if req is None:
         text = (f"The pipeline for {adhoc.said(run['title'], 120)} stopped at {where(state)}.\n\n{adhoc.said(why)}"
                 "\n\nRetry, skip, stop, or type a note to retry with it.")
@@ -495,9 +641,16 @@ def stop(run, state, why):
             choices=[CHOICES])
     state["request"] = req["id"]
     save(card, state)
+    page(run, state)
+
+
+def page(run, state):
+    """The wait card for the open request. Idempotent by key, so a page a failure or a crash cut is retried."""
+    card = run["card"]
     try:  # bridged: when muster's gateway shows the question itself, the wait card pings no one a second time
-        events.open_wait(runs.run_dir(card), run, f"The pipeline stopped at {where(state)}: {adhoc.said(why)}",
-                         f"{card}:pipeline:{req['id']}", bridged=True)
+        events.open_wait(runs.run_dir(card), run,
+                         f"The pipeline stopped at {where(state)}: {adhoc.said(state['why'])}",
+                         f"{card}:pipeline:{state['request']}", bridged=True)
     except runs.ERRORS as error:  # the request is saved and stands
         runs.log(f"{card} pipeline: no wait card: {error}")
 
@@ -516,6 +669,7 @@ def answer(run, state):
         save(card, state)
         return True
     if req["status"] == "open":
+        page(run, state)
         return False
     values = list(req["answer"].values()) if isinstance(req.get("answer"), dict) else []
     if len(values) != 1 or not isinstance(values[0], str):
@@ -523,7 +677,6 @@ def answer(run, state):
         return False
     state["decision"] = values[0]
     save(card, state)  # from here a crash replays the action, never the question
-    decisions.transition(req["id"], ("answered",), "done", outcome=OUTCOMES[kind(values[0])])
     act(run, state)
     return False
 
@@ -534,19 +687,30 @@ def kind(decision):
 
 
 def act(run, state):
-    """Perform the human's saved decision. Safe to repeat."""
+    """Perform the human's saved decision. Safe to repeat: the request is closed first, so a crash after the decision
+    was saved never leaves it answered for a later stop to adopt."""
+    if state["request"]:
+        with contextlib.suppress(FileNotFoundError):
+            decisions.transition(state["request"], ("answered",), "done", outcome=OUTCOMES[kind(state["decision"])])
     {"skip": skip, "stop": halt}.get(kind(state["decision"]), retry)(run, state)
 
 
 def skip(run, state):
-    task = state["tasks"][state["at"]]
-    try:
-        publish.discard(run)
-    except core.LaunchError as error:  # never go on to the next task over dirty files
-        events.close_wait(runs.run_dir(run["card"]), "pipeline")
-        state["decision"] = state["request"] = None
+    branch = state["step"] not in TASK_STEPS
+    if not branch or state["step"] == "branch-fix":
+        try:
+            publish.discard(run)
+        except core.LaunchError as error:  # never go on over dirty files
+            events.close_wait(runs.run_dir(run["card"]), "pipeline")
+            state["decision"] = state["request"] = None
+            save(run["card"], state)
+            return stop(run, state, f"could not skip: {adhoc.said(error)}")
+    if branch:
+        state["branch_skipped"] = True
         save(run["card"], state)
-        return stop(run, state, f"could not skip: {adhoc.said(error)}")
+        answered(run, state)
+        return goto(run, state, "conclude")
+    task = state["tasks"][state["at"]]
     task["state"] = "skipped"
     state["feedback"] = None
     save(run["card"], state)
@@ -572,17 +736,21 @@ def halt(run, state):
 def retry(run, state):
     decision = state["decision"]
     state["note"] = None if kind(decision) == "retry" else adhoc.said(decision, 2000)
-    role = {"coder": "coder", "review": "reviewer"}.get(state["step"])
+    step = state["step"]
+    role = {"coder": "coder", "review": "reviewer", "branch-fix": "coder"}.get(step)
     if role:
         note = Path(contract(run, role)["blocked"])
         if note.is_symlink() or note.is_file():
             note.unlink()  # a symlink itself, never its target
-    if state["step"] == "coder":
+    if step == "review" and state["feedback"]:  # the round limit hit from the review: the findings need a coder
+        step = "coder"
+    if step == "coder":
         task = state["tasks"][state["at"]]
         task["rounds"] = min(task["rounds"], MAX_ROUNDS)  # one more round
         state["feedback"] = state["feedback"] or "> " + adhoc.said(state["why"] or "")  # why the last attempt stopped
     answered(run, state)
-    goto(run, state, state["step"])
+    if step != "conclude":  # conclude keeps its standby session and is evaluated again
+        goto(run, state, step)
 
 
 def answered(run, state):

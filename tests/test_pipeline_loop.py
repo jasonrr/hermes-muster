@@ -440,8 +440,119 @@ def test_the_last_tick_calls_finish_tasks_once(pipe, monkeypatch):
     assert [c["message"] for c in pipe["commits"]] == ["Task 1: Do part one", "Task 2: Do part two"]
 
 
-def test_finish_tasks_moves_to_the_branch_phase(pipe):
+def test_finish_tasks_moves_to_the_branch_phase(pipe, monkeypatch):
+    monkeypatch.setattr(pipeline, "review_lenses", lambda run: None)
     s = state(pipe)
-    pipeline.finish_tasks(run(pipe), s)
+    for t in s["tasks"]:
+        t["state"] = "done"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(pipeline, "begin", lambda run, state: None)
+        pipeline.finish_tasks(run(pipe), s)
     s = state(pipe)
-    assert s["step"] == "branch-review" and s["at"] == 2 and s["sessions"] == []
+    assert s["step"] == "branch-review" and s["at"] == 2 and s["sessions"] == [] and len(s["lenses"]) == 2
+
+
+def stuck_in_review(p):
+    """Four reviews of task 1 with a p1: the fourth asks the human, with the step still at review."""
+    for _ in range(4):
+        to_review(p)
+        findings(p, "p1")
+        settle(p)
+    assert len(requests(p)) == 1 and state(p)["step"] == "review" and state(p)["feedback"]
+
+
+def test_retry_after_the_round_limit_in_review_starts_a_coder_with_the_findings(pipe):
+    stuck_in_review(pipe)
+    answer(pipe, "Retry")
+    advance(pipe)
+    s = state(pipe)
+    assert s["step"] == "coder" and s["sessions"][0]["role"] == "coder" and s["tasks"][0]["rounds"] == 3
+    assert "> p1 a.py:0: finding p1 Scenario: it breaks" in brief(pipe)
+
+
+def test_retry_in_review_without_findings_restarts_the_reviewer(pipe):
+    to_review(pipe)
+    settle(pipe)  # no findings file
+    assert state(pipe)["feedback"] is None and len(requests(pipe)) == 1
+    answer(pipe, "Retry")
+    advance(pipe)
+    s = state(pipe)
+    assert s["step"] == "review" and s["sessions"][0]["role"] == "reviewer" and s["tasks"][0]["rounds"] == 0
+
+
+def test_a_page_that_failed_is_retried_while_the_request_is_open(pipe, monkeypatch):
+    real = events.open_wait
+    monkeypatch.setattr(events, "open_wait", lambda *a, **kw: (_ for _ in ()).throw(core.CommandError("hermes down")))
+    stuck(pipe)
+    assert "t_wait2" not in pipe["board"]["cards"]
+    monkeypatch.setattr(events, "open_wait", real)
+    advance(pipe)
+    advance(pipe)
+    assert [c for c, v in pipe["board"]["cards"].items() if c.startswith("t_wait") and v == "blocked"] == ["t_wait2"]
+
+
+def test_a_crash_before_the_answer_was_closed_closes_it_and_a_later_stop_asks_anew(pipe):
+    stuck(pipe)
+    rid = answer(pipe, "Retry")
+    s = state(pipe)
+    s["decision"] = "Retry"  # saved, then a crash before decisions.transition
+    pipeline.save(pipe["card"], s)
+    advance(pipe)
+    assert decisions.load(rid)["status"] == "done" and decisions.load(rid)["outcome"] == "Retrying"
+
+
+def test_a_stop_never_adopts_an_answered_request(pipe):
+    stuck(pipe)
+    rid = answer(pipe, "Skip")
+    s = state(pipe)
+    s["request"] = None  # an older stop's answer left behind
+    pipeline.save(pipe["card"], s)
+    pipeline.stop(run(pipe), state(pipe), "something else")
+    new = state(pipe)["request"]
+    assert new != rid and decisions.load(new)["status"] == "open"
+
+
+def test_a_stop_that_blocked_the_card_then_crashed_finishes(pipe):
+    stuck(pipe)
+    answer(pipe, "Stop the pipeline")
+    s = state(pipe)
+    s["decision"] = "Stop the pipeline"
+    pipeline.save(pipe["card"], s)
+    core.kanban("block", "--kind", "needs_input", pipe["card"], "stopped")  # then a crash before step="stopped"
+    blocks = len([c for c in pipe["board"]["calls"] if "block" in c])
+    advance(pipe)
+    assert state(pipe)["step"] == "stopped" and state(pipe)["request"] is None
+    assert len([c for c in pipe["board"]["calls"] if "block" in c]) == blocks
+
+
+def test_a_crash_mid_transition_never_leaves_the_next_task_in_the_old_step(pipe, monkeypatch):
+    to_review(pipe)
+    findings(pipe)
+    real = pipeline.save
+
+    def save(card, s):  # a crash right after a save that moved "at" but not the step
+        real(card, s)
+        if s["at"] == 1 and s["step"] == "review":
+            raise RuntimeError("crash")
+    monkeypatch.setattr(pipeline, "save", save)
+    try:
+        settle(pipe)
+    except RuntimeError:
+        pass
+    monkeypatch.setattr(pipeline, "save", real)
+    advance(pipe)
+    s = state(pipe)
+    assert s["at"] == 1 and s["step"] == "coder" and s["sessions"][0]["model"] == "opus"
+    assert "Write part two." in brief(pipe)
+
+
+def test_a_task_step_past_the_last_task_moves_to_the_branch_phase(pipe, monkeypatch):
+    s = state(pipe)
+    for t in s["tasks"]:
+        t["state"] = "done"
+    s.update(step="review", at=2, sessions=[])
+    pipeline.save(pipe["card"], s)
+    seen = []
+    monkeypatch.setattr(pipeline, "finish_tasks", lambda run, state: seen.append(state["at"]))
+    advance(pipe)
+    assert seen == [2]
