@@ -248,6 +248,10 @@ and Anthropic's sandbox runtime, pinned:
   `node_modules`) is never published.
 - `role_prepare_domains` (default `pypi.org`, `files.pythonhosted.org`, `registry.npmjs.org`).
 
+A role pane's Claude starts with a clean environment too, on every host: `PATH`, `HOME`, `TERM` and `LANG` come
+from the pane's shell and nothing else is inherited (the full list is in the reference, under Roles). A tool the
+agent needs must be on that `PATH`; a setting it needs from an exported variable is not there.
+
 The verify command and `role_prepare` run with a clean environment: `HOME` is a folder inside the run, and `PATH`
 is the worktree's `.venv/bin` and `node_modules/.bin`, the folders holding `srt` and `node`, then
 `/opt/homebrew/bin`, `/usr/local/bin` and the system folders. A tool anywhere else is not found.

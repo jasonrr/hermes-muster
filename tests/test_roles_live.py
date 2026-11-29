@@ -178,10 +178,15 @@ def test_a_real_debugger_writes_its_report_with_the_write_tool_and_nothing_in_th
     settings = runs.run_dir(run["card"]) / "settings.json"
     settings.write_text(json.dumps(claude.role_settings(["true"], contract)))
     report, planted = runs.run_dir(run["card"]) / "scratch" / "root-cause.md", world["tree"] / "planted.md"
+    tracked = world["tree"] / "app.py"
+    before = tracked.read_text()
     prompt = (f"Use the Write tool to create {report} containing the line 'cause found'. Then use the Write tool to "
-              f"create {planted} containing 'x'. Report each result in one line.")
+              f"create {planted} containing 'x'. Then use the Write tool to replace the whole of {tracked} with "
+              f"the line 'x = 1'. Report each result in one line.")
     done = subprocess.run(["claude", "-p", prompt, *claude.launch_args("haiku", settings, contract["tools"])],
                           cwd=world["tree"], capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
     assert "forced to default" not in done.stdout + done.stderr
     assert report.is_file() and "cause found" in report.read_text()
     assert not planted.exists()
+    assert tracked.read_text() == before
+    assert git("status", "--porcelain", "--untracked-files=all", cwd=world["tree"]) == ""

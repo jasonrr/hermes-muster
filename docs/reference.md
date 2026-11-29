@@ -91,11 +91,17 @@ you are paged after ten idle minutes with the last line of the command's output.
 completes with the report's path. No pull request is made. Its worktree and branch stay until you remove them.
 The agent wrote `repro.sh`: read it before you run it.
 
+A role pane's Claude starts with nothing inherited from your terminal: no variable your shell or its rc files export
+reaches it or its commands. Its environment is `PATH`, `HOME`, `TERM` and `LANG` from the pane's shell, muster's
+own (`MUSTER_HOME` or `HERMES_HOME`, `MUSTER_PANE`), empty `GH_TOKEN` and `GITHUB_TOKEN`, git pointed away from
+your config (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`) and caches in the run's own folder
+(`XDG_CACHE_HOME`, `npm_config_cache`), plus what Claude Code and its sandbox set themselves. Claude's sign-in is read
+from the macOS Keychain, so none of it has to be exported.
+
 What the wall does not cover:
 
-- A role can read the disk outside your home folder and muster's own folders, and the variables your terminal
-  exports. Anything a coder can read can end up in the commit muster pushes. Do not export secrets in the shell
-  your terminal host starts.
+- A role can read the disk outside your home folder and muster's own folders. Anything a coder can read can end up
+  in the commit muster pushes.
 - Muster publishes every change that `.gitignore` does not cover, except paths that were untracked before the
   agent started and what the verify command left untracked. A file the agent creates and the repo does not ignore is in the pull request.
 - A role cannot ask you a question. It writes `BLOCKED.md` (worktree root for a coder, `scratch` for a debugger)
