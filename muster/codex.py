@@ -106,6 +106,13 @@ def write(hook_cmd, settings, contract=None, cwd=None):
                                f"settings (they can widen the wall). Run this role with --agent claude")
     # Cut test: without this a link in the repo (docs/plans -> ~) turns a write path into a write grant on the link's target.
     real_cwd = os.path.realpath(cwd)
+    # Cut test: verify and prepare run agent-written code with the cache writable; it could swap the cache for a link
+    # to any folder, and wall() would resolve that into a write grant. cache/tmp is the pane's TMPDIR.
+    for path in contract["writes"]:
+        for each in (path, os.path.join(path, "tmp")):
+            if os.path.islink(each):
+                raise core.LaunchError(f"{each} is a link: a writable path of a Codex role must not be a link "
+                                       f"(it would grant writes to the link's target)")
     for path in contract["writes"]:
         inside = any(Path(path).is_relative_to(base) for base in (cwd, real_cwd))
         if inside and not Path(os.path.realpath(path)).is_relative_to(real_cwd):

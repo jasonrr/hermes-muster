@@ -196,8 +196,8 @@ def test_a_symlinked_write_path_gets_one_rule_by_its_real_path(tmp_path):
     real.mkdir()
     link = tmp_path / "run-link"
     link.symlink_to(real)
-    fs = profile_of(role_argv(tmp_path, {**CONTRACT, "writes": [str(link)]}))["filesystem"]
-    assert fs[os.path.realpath(real)] == "write" and str(link) not in fs
+    fs = profile_of(role_argv(tmp_path, {**CONTRACT, "writes": [str(link / "out")]}))["filesystem"]
+    assert fs[os.path.realpath(real / "out")] == "write" and str(link / "out") not in fs
 
 
 def test_a_write_path_through_a_worktree_link_that_leaves_the_worktree_is_refused(tmp_path):
@@ -208,9 +208,32 @@ def test_a_write_path_through_a_worktree_link_that_leaves_the_worktree_is_refuse
     (wt / "docs" / "inner").mkdir()
     (wt / "docs" / "fine").symlink_to(wt / "docs" / "inner")
     with pytest.raises(core.LaunchError, match="docs/plans"):
-        codex.write(HOOK, tmp_path / "s.json", {**CONTRACT, "writes": [str(wt / "docs/plans")]}, cwd=str(wt))
+        codex.write(HOOK, tmp_path / "s.json", {**CONTRACT, "writes": [str(wt / "docs/plans/x")]}, cwd=str(wt))
     assert not (tmp_path / "s.json").exists()
-    codex.write(HOOK, tmp_path / "s.json", {**CONTRACT, "writes": [str(wt / "docs/fine")]}, cwd=str(wt))  # stays inside
+    codex.write(HOOK, tmp_path / "s.json", {**CONTRACT, "writes": [str(wt / "docs/fine/x")]}, cwd=str(wt))  # stays inside
+
+
+def test_a_write_path_that_is_a_link_is_refused_and_a_linked_parent_is_ruled_by_its_real_path(tmp_path):
+    run, target = tmp_path / "run", tmp_path / "elsewhere"
+    (run / "cache" / "tmp").mkdir(parents=True)
+    target.mkdir()
+    contract = {**CONTRACT, "writes": [str(run / "cache")]}
+    settings = tmp_path / "s.json"
+    (run / "cache" / "tmp").rmdir()
+    (run / "cache" / "tmp").symlink_to(target)  # (b) the TMPDIR inside the cache
+    with pytest.raises(core.LaunchError, match="must not be a link"):
+        codex.write(HOOK, settings, contract, cwd=str(tmp_path / "wt"))
+    (run / "cache" / "tmp").unlink()
+    (run / "cache").rmdir()
+    (run / "cache").symlink_to(target)  # (a) the cache swapped by agent-written code
+    with pytest.raises(core.LaunchError, match="must not be a link"):
+        codex.write(HOOK, settings, contract, cwd=str(tmp_path / "wt"))
+    assert not settings.exists()
+    parent = tmp_path / "linked-home"
+    parent.symlink_to(tmp_path / "real-home")
+    (tmp_path / "real-home" / "cache").mkdir(parents=True)
+    fs = profile_of(role_argv(tmp_path, {**CONTRACT, "writes": [str(parent / "cache")]}))["filesystem"]
+    assert fs[os.path.realpath(parent / "cache")] == "write" and str(parent / "cache") not in fs  # (c)
 
 
 def test_a_contract_that_names_its_codex_home_uses_it_not_the_environment(tmp_path, monkeypatch):
