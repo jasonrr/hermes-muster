@@ -296,3 +296,12 @@
 - An agent with its own question UI (Codex) will use it unless the brief forbids it → the host keeps saying "working" and no card opens; the brief must name the one way to ask.
 - A harness that binds extensions again in each sub-agent (omp) sends the sub-agent's events as the run's → check `ctx.agent.kind` before trusting an extension event.
 - A check that types into a pane needs the same guards as the dialog path it replaces (stale version, already answered, never twice on recovery) → list the dialog path's refusals first and port each one.
+
+## codex-roles (PR #120, 2026-11-29)
+
+- A harness that saves its login by rename (Codex `auth.json`) cannot share it through a symlink in a per-run home → the copy goes stale or signs the original out; read how the login is written before designing a per-run home.
+- A value read from the environment at several moments of one run (`CODEX_HOME`) differs between the launch shell, cron and recover → the pane, the wall and the server list disagree; decide it once at launch and save it on the run.
+- Resolving a writable path to its real path turns a folder the agent can replace with a link into a write grant on the link's target → refuse a writable path that is itself a link before resolving anything.
+- A fix for one review finding introduced a worse one (the real-path rule) → a fix to a wall gets its own re-review with a live probe, every time.
+- `gh pr view` prints a hint to stdout in some states → take fields with `--json … -q` and never the last line.
+- A shell helper with a short timeout moves a slow command to the background and returns nothing → give `muster tick` and other slow commands an explicit timeout.
