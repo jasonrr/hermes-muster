@@ -60,8 +60,9 @@ export default function (pi: any) {
     on(OMP ? "session_stop" : "agent_settled", (e, ctx) =>
       hook("stop", { hook_event_name: "Stop", last_assistant_message: e.last_assistant_message }, ctx));
     // Only a quit ends the session. Any other reason (a switch to a new or resumed session) is sent as "clear", which
-    // muster ignores as it ignores Claude's /clear: the agent goes on in the same pane.
+    // muster ignores as it ignores Claude's /clear: the agent goes on in the same pane. omp's shutdown event has no
+    // reason (it reports a switch as session_switch), so for omp every shutdown is a quit (measured 2026-11-29, omp 19.3).
     on("session_shutdown", (e, ctx) =>
-      hook("session-end", { hook_event_name: "SessionEnd", reason: e.reason === "quit" ? "quit" : "clear" }, ctx));
+      hook("session-end", { hook_event_name: "SessionEnd", reason: OMP || e.reason === "quit" ? "quit" : "clear" }, ctx));
   } catch {}
 }
