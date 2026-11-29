@@ -101,3 +101,6 @@ Each ends with a live run on herdr-core against a throwaway repo, from a separat
 - Whether Codex rewrites `auth.json` in place or by rename when it refreshes a token (a rename would leave the
   per-run symlink replaced and the original stale). Checked in PR 2 before the symlink is relied on; if it renames,
   the role uses the user's `CODEX_HOME` with the profile under `-p`.
+
+## Deviations
+- T1 commit 8aaa225 — deviation: none (an unused import removed from muster/claude.py) — parked: none
