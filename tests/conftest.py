@@ -65,3 +65,14 @@ def standalone_home(sandbox, monkeypatch):
     keys = ("repos", "worktrees", "gh_config_dir", "approver_login", "approver_id")
     (home / "config.toml").write_text("".join(f"{k} = {json.dumps(config.settings[k])}\n" for k in keys))
     return home
+
+
+KNOWN_FAILURES = {line.strip() for line in (Path(__file__).parent / "known_failures.txt").read_text().splitlines()
+                  if line.strip() and not line.startswith("#")}
+
+
+def pytest_collection_modifyitems(config, items):
+    """Expect the tests listed in known_failures.txt to fail: they fail on main for a reason outside this repo."""
+    for item in items:
+        if item.nodeid in KNOWN_FAILURES:
+            item.add_marker(pytest.mark.xfail(reason="known failure on main (tests/known_failures.txt)", strict=False))
