@@ -242,6 +242,13 @@ def test_a_blocked_note_stops_the_finish_before_anything_runs(board, coder):
     assert coder["steps"] == []
 
 
+@pytest.mark.parametrize("text", ["", " \n\t\n"])
+def test_an_empty_blocked_note_still_stops_the_finish(board, coder, text):
+    (coder["tree"] / "BLOCKED.md").write_text(text)
+    assert adhoc.finish(coder["run"]) == (None, "the coder is blocked: (no reason given)")
+    assert coder["steps"] == []
+
+
 def test_a_blocked_note_is_capped_before_it_reaches_a_person(board, coder):
     (coder["tree"] / "BLOCKED.md").write_text("x" * 5000)
     result, why = adhoc.finish(coder["run"])

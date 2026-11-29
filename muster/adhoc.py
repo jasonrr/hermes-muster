@@ -271,8 +271,8 @@ def finish(run):
     if blocked.is_file() and not blocked.is_symlink():
         with open(blocked, errors="replace") as note:
             lines = note.read(4096).strip().splitlines()
-        if lines:
-            return None, f"the {run['role']} is blocked: {said(lines[0])}"
+        reason = said(lines[0]) if lines else "(no reason given)"  # an empty note is still a block
+        return None, f"the {run['role']} is blocked: {reason}"
     if contract["done"] == "report":
         missing = []
         for path in map(Path, contract["outputs"]):
