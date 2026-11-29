@@ -374,6 +374,8 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
         raise core.LaunchError(f"branch {branch!r} is not <feat|fix|chore|deps>/<name>")
     if not title.strip():
         raise core.LaunchError("the title is empty")
+    if role == "reviewer":
+        raise core.LaunchError("--role reviewer runs only inside a pipeline (--plan)")
     if role:
         contract = roles.get(role)  # raises before any card, like a bad branch
         if contract["done"] == "verify" and not (verify or "").strip():

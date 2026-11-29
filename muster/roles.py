@@ -3,7 +3,8 @@
 Places a contract may name: {worktree} the run's checkout, {git} the clone's git directory (read-only: muster makes
 the commits), {scratch} and {cache} under the run's own directory. Home and muster's own folders are unreadable to
 every role (hidden); `reads` re-opens exactly what is listed, plus the sandbox_reads setting. `locked` is denied for
-writing even inside `writes`. `network` is a list of domains; empty is none.
+writing even inside `writes`. `network` is a list of domains; empty is none. `loopback` allows this machine's own
+ports.
 """
 
 from pathlib import Path
@@ -19,6 +20,7 @@ ROLES = {
         # muster's own git at a directory with its own hooks and config (measured 2026-11-28).
         "locked": ["{worktree}/.git"],
         "network": [],
+        "loopback": False,
         "outputs": [],
         "blocked": "{worktree}/BLOCKED.md",
         "done": "verify",  # the run's --verify command passes inside this same wall
@@ -32,10 +34,25 @@ ROLES = {
         "writes": ["{scratch}", "{cache}"],
         "locked": ["{worktree}"],  # denied even to a process whose working directory it is
         "network": [],
+        "loopback": False,
         "outputs": ["{scratch}/root-cause.md", "{scratch}/repro.sh"],
         "blocked": "{scratch}/BLOCKED.md",
         "done": "report",  # every output exists and is not empty
         "prompt": "role-debugger",
+    },
+    "reviewer": {
+        # The debugger's wall, plus loopback (docs/decisions/2026-11-28-role-pipeline.md): it reads the tree and
+        # git, writes only its findings under {scratch}. Its output file is named in its brief (pipeline.py).
+        "tools": ["Bash", "Read", "Write", "Glob", "Grep"],
+        "reads": ["{worktree}", "{git}", "{cache}", "{scratch}"],
+        "writes": ["{scratch}", "{cache}"],
+        "locked": ["{worktree}"],
+        "network": [],
+        "loopback": True,  # every loopback port, also a server outside the wall (measured 2026-11-28)
+        "outputs": [],
+        "blocked": "{scratch}/BLOCKED.md",
+        "done": "findings",  # checked by pipeline.py, never by adhoc.finish
+        "prompt": "role-reviewer",
     },
 }
 
@@ -74,6 +91,15 @@ def resolve(run):
     return {**role, "tools": list(role["tools"]), "reads": fill(role["reads"]) + extra, "writes": fill(role["writes"]),
             "locked": fill(role["locked"]), "network": list(role["network"]), "outputs": fill(role["outputs"]),
             "blocked": role["blocked"].format(**places), "hidden": hidden()}
+
+
+def reviewer_model(repo):
+    """The repo's reviewer_model entry, else sonnet."""
+    for item in config.settings["reviewer_model"]:
+        slug, _, model = item.partition("=")
+        if slug.lower() == repo.lower():
+            return model.strip()
+    return "sonnet"
 
 
 def prepare_command(repo):

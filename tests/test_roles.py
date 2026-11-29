@@ -15,9 +15,9 @@ def test_an_unknown_role_is_refused_by_name():
 
 
 def test_every_contract_has_the_same_keys():
-    keys = {"tools", "reads", "writes", "locked", "network", "outputs", "blocked", "done", "prompt"}
+    keys = {"tools", "reads", "writes", "locked", "network", "loopback", "outputs", "blocked", "done", "prompt"}
     assert all(set(role) == keys for role in roles.ROLES.values())
-    assert {role["done"] for role in roles.ROLES.values()} <= {"verify", "report"}
+    assert {role["done"] for role in roles.ROLES.values()} <= {"verify", "report", "findings"}
 
 
 def test_no_role_has_a_network_or_a_web_tool():
@@ -74,6 +74,21 @@ def test_resolve_does_not_change_the_contract_in_code():
                                            ("/x/worktrees/.git", "/x/worktrees/.git")])
 def test_common_git_dir(git_dir, want):
     assert roles.common_git_dir(git_dir) == Path(want)
+
+
+def test_the_reviewer_is_the_debuggers_wall_plus_loopback():
+    got = roles.ROLES["reviewer"]
+    assert got == {**roles.ROLES["debugger"], "loopback": True, "outputs": [], "done": "findings",
+                   "prompt": "role-reviewer"}
+    assert roles.resolve({**RUN, "role": "reviewer"})["loopback"] is True
+    assert roles.resolve(RUN)["loopback"] is False
+
+
+def test_reviewer_model_is_per_repo_and_defaults_to_sonnet(monkeypatch):
+    assert roles.reviewer_model("o/r") == "sonnet"
+    monkeypatch.setitem(config.settings, "reviewer_model", ["O/R=opus"])
+    assert roles.reviewer_model("o/r") == "opus"
+    assert roles.reviewer_model("o/other") == "sonnet"
 
 
 def test_prepare_command_is_per_repo_and_case_insensitive(monkeypatch):

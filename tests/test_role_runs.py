@@ -1,5 +1,6 @@
 """role runs: a launch with --role walls its pane, and its hooks leave delivery to the flush."""
 
+import argparse
 import json
 import shutil
 import subprocess
@@ -8,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import muster.adhoc as adhoc
+import muster.cli as cli
 import muster.config as config
 import muster.core as core
 import muster.hosts as hosts
@@ -40,6 +42,16 @@ def test_an_unknown_role_fails_before_any_card(board, clone, srt):
     with pytest.raises(core.LaunchError, match="planner"):
         launch(clone, role="planner")
     assert not calls(board, "create")
+
+
+def test_a_reviewer_runs_only_inside_a_pipeline(board, clone, srt):
+    with pytest.raises(core.LaunchError, match="only inside a pipeline"):
+        launch(clone, role="reviewer")
+    assert not calls(board, "create")
+    parser = argparse.ArgumentParser()
+    cli.setup(parser)
+    with pytest.raises(SystemExit):
+        parser.parse_args(["launch", "--cwd", "c", "--branch", "fix/x", "--title", "t", "--brief", "b", "--role", "reviewer"])
 
 
 def test_a_coder_needs_a_verify_command_before_any_card(board, clone, srt):
@@ -78,7 +90,7 @@ def test_a_role_launch_writes_the_wall_into_the_settings_file(board, clone, srt)
     settings = json.loads((directory / "settings.json").read_text())
     assert settings["sandbox"]["filesystem"]["allowWrite"] == [saved["worktree"], str(directory / "cache")]
     assert settings["sandbox"]["filesystem"]["denyWrite"] == [saved["worktree"] + "/.git"]
-    assert settings["sandbox"]["network"] == {"allowedDomains": []}
+    assert settings["sandbox"]["network"] == {"allowedDomains": [], "allowLocalBinding": False}
     assert settings["hooks"]["Stop"][0]["hooks"][0]["command"].endswith(f"hook --card {run['card']} stop")
     assert (directory / "cache").is_dir() and (directory / "scratch").is_dir()
 

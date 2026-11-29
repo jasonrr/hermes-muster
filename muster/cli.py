@@ -34,7 +34,7 @@ def setup(parser):
     p.add_argument("--model", default=None)
     from . import roles  # lazy, as this file's other muster imports
 
-    p.add_argument("--role", default=None, choices=sorted(roles.ROLES),
+    p.add_argument("--role", default=None, choices=["coder", "debugger"],
                    help="wall the agent into this role's contract (muster/roles.py); default: the unwalled builder")
     p.add_argument("--verify", default=None,
                    help="with --role coder: the command that must pass, inside the wall, before muster publishes")

@@ -257,6 +257,11 @@ def test_topics_are_off_by_default():
     ("role_prepare", ["not a slug=cmd"], "role_prepare"),
     ("role_prepare", ["o/a="], "role_prepare"),
     ("role_prepare_domains", ["https://pypi.org"], "role_prepare_domains"),
+    ("reviewer_model", ["o/r"], "reviewer_model"),
+    ("reviewer_model", ["not a slug=opus"], "reviewer_model"),
+    ("reviewer_model", ["o/r="], "reviewer_model"),
+    ("reviewer_model", ["o/r=two words"], "reviewer_model"),
+    ("reviewer_model", [7], "reviewer_model"),
 ])
 def test_require_rejects_bad_role_settings(key, value, match):
     config.settings.update(approver_login="me", repos=["o/a"], approver_id=7)
@@ -267,5 +272,5 @@ def test_require_rejects_bad_role_settings(key, value, match):
 
 def test_role_settings_are_in_the_plugin_schema():
     text = (Path(__file__).resolve().parent.parent / "plugin.yaml").read_text()
-    for key in ("srt_bin", "sandbox_reads", "role_prepare", "role_prepare_domains"):
+    for key in ("srt_bin", "sandbox_reads", "role_prepare", "role_prepare_domains", "reviewer_model"):
         assert f"\n  {key}: " in text

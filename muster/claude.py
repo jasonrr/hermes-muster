@@ -49,7 +49,7 @@ def role_settings(hook_cmd: list[str], contract: dict) -> dict:
         "enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False, "autoAllowBashIfSandboxed": True,
         "filesystem": {"denyRead": list(contract["hidden"]), "allowRead": list(contract["reads"]),
                        "allowWrite": list(contract["writes"]), "denyWrite": list(contract["locked"])},
-        "network": {"allowedDomains": list(contract["network"])},
+        "network": {"allowedDomains": list(contract["network"]), "allowLocalBinding": bool(contract.get("loopback"))},
     }
     writing = bool({"Edit", "Write"} & set(contract["tools"]))
     edits = contract["writes"] if writing else []

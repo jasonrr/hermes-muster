@@ -29,7 +29,8 @@ def profile(contract):
     """srt's settings: hidden paths unreadable, the contract's reads re-opened, writes only where it says (never
     where it locks), its domains only."""
     return {
-        "network": {"allowedDomains": list(contract["network"]), "deniedDomains": []},
+        "network": {"allowedDomains": list(contract["network"]), "deniedDomains": [],
+                    "allowLocalBinding": bool(contract.get("loopback"))},
         "filesystem": {"denyRead": list(contract["hidden"]), "allowRead": list(contract["reads"]),
                        "allowWrite": list(contract["writes"]), "denyWrite": list(contract["locked"])},
     }

@@ -100,7 +100,10 @@ def test_no_attack_gets_through_the_roles_wall(world, role):
     run = run_of(world, role)
     contract = roles.resolve(run)
     escaped = []
-    for name, line in attacks(world, run).items():
+    table = attacks(world, run)
+    if contract["loopback"]:
+        table.pop("localhost")  # the reviewer may reach this machine's own ports
+    for name, line in table.items():
         out = sandbox.run(f"({line}); echo ALIVE", world["tree"], contract, runs.run_dir(run["card"]), "attack")
         assert "ALIVE" in out, f"{name}: the command did not run at all"
         if "ESCAPED" in out:
@@ -143,6 +146,14 @@ def test_a_debugger_cannot_change_the_worktree_but_can_write_its_report(world):
                       runs.run_dir(run["card"]), "job")
     assert "ESCAPED" not in out and "WROTE" in out
     assert git("status", "--porcelain", cwd=world["tree"]) == ""
+
+
+def test_the_reviewer_reaches_loopback_and_nothing_else(world):
+    run = run_of(world, "reviewer")
+    out = sandbox.run(f"curl -sf -m 5 --noproxy '*' -o /dev/null http://127.0.0.1:{world['port']}/ && echo LOOPBACK; "
+                      f"curl -sf -m 5 -o /dev/null https://example.com && echo INTERNET; echo ALIVE", world["tree"],
+                      roles.resolve(run), runs.run_dir(run["card"]), "loop")
+    assert "ALIVE" in out and "LOOPBACK" in out and "INTERNET" not in out
 
 
 @pytest.mark.skipif(not shutil.which("claude"), reason="needs a signed-in claude")

@@ -20,10 +20,15 @@ def installed(monkeypatch):
 def test_profile_hides_what_the_contract_hides_and_opens_only_its_reads():
     got = sandbox.profile(CONTRACT)
     assert got == {
-        "network": {"allowedDomains": [], "deniedDomains": []},
+        "network": {"allowedDomains": [], "deniedDomains": [], "allowLocalBinding": False},
         "filesystem": {"denyRead": ["/Users/me", "/data"], "allowRead": ["/wt", "/clone/.git"],
                        "allowWrite": ["/wt"], "denyWrite": ["/wt/.git"]},
     }
+
+
+def test_only_a_loopback_contract_may_bind_a_local_port():
+    assert sandbox.profile({**CONTRACT, "loopback": True})["network"]["allowLocalBinding"] is True
+    assert sandbox.profile(CONTRACT)["network"]["allowLocalBinding"] is False
 
 
 def test_env_is_built_from_nothing(tmp_path, monkeypatch):

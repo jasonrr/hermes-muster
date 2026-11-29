@@ -35,6 +35,7 @@ DEFAULTS = {
     "sandbox_reads": [],  # extra paths every role may read (a toolchain under your home); home is unreadable otherwise
     "role_prepare": [],  # ["owner/name=command"]: run once per worktree, inside the wall, before a role starts
     "role_prepare_domains": ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org"],  # all role_prepare may reach
+    "reviewer_model": [],  # ["owner/name=model"]: the reviewer role's model for that repo; default sonnet
     "project_owner": "",  # "" → no GitHub Project move; else with project_number: `gh project view <number> --owner <owner>`
     "project_number": 0,
     "project_status_field": "Status",  # the single-select field set on launch
@@ -160,7 +161,7 @@ def require():
             raise ConfigError(f"muster: auto_approvers[{i}] {what}")
     if not isinstance(settings["srt_bin"], str) or not settings["srt_bin"].strip():
         raise ConfigError("muster: srt_bin must be a command name or path")
-    for key in ("sandbox_reads", "role_prepare", "role_prepare_domains"):
+    for key in ("sandbox_reads", "role_prepare", "role_prepare_domains", "reviewer_model"):
         if not isinstance(settings[key], list) or not all(isinstance(v, str) and v.strip() for v in settings[key]):
             raise ConfigError(f"muster: {key} must be a list of non-empty strings")
     if not all(Path(p).expanduser().is_absolute() for p in settings["sandbox_reads"]):
@@ -169,6 +170,10 @@ def require():
         slug, eq, command = item.partition("=")
         if not eq or not SLUG.match(slug) or not command.strip():
             raise ConfigError(f"muster: role_prepare entry {item!r} is not owner/name=command")
+    for item in settings["reviewer_model"]:
+        slug, eq, model = item.partition("=")
+        if not eq or not SLUG.match(slug) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model.strip()):
+            raise ConfigError(f"muster: reviewer_model entry {item!r} is not owner/name=model")
     for domain in settings["role_prepare_domains"]:
         if not re.fullmatch(r"[A-Za-z0-9*][A-Za-z0-9.*-]*", domain):
             raise ConfigError(f"muster: role_prepare_domains entry {domain!r} is not a bare domain")
