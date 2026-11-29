@@ -2,6 +2,7 @@
 recovery that resumes, adopts or refuses without ever sending the brief twice on a guess."""
 
 import copy
+import hashlib
 import json
 import shutil
 
@@ -480,3 +481,9 @@ def test_close_tab_removes_the_pane_and_a_second_close_runs_no_command(world):
     world.calls.clear()
     herdr.close_tab(pane)
     assert not herdr_calls(world, "pane", "close")
+
+
+def test_a_prompt_hc_wrapped_is_evidence_of_the_text_inside(world):
+    launcher.prompt_seen(world.dir, {"prompt": '<hc from="t48">Approve: the human approved Proposal v1 abc.</hc>',
+                                     "session_id": "s"})
+    assert launcher.seen(world.dir, hashlib.sha256(b"Approve: the human approved Proposal v1 abc.").hexdigest())

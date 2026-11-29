@@ -120,3 +120,44 @@ def test_a_role_with_write_but_not_edit_writes_only_where_it_may():
     permissions = claude.role_settings(["h"], {**DEBUGGER, "tools": ["Bash", "Read", "Write", "Glob", "Grep"]})["permissions"]
     assert permissions["allow"] == ["Read(//wt/**)", "Read(//s/**)", "Edit(//s/**)"]
     assert permissions["deny"] == ["WebFetch", "WebSearch", "Agent", "NotebookEdit", "Edit(//wt)", "Edit(//wt/**)"]
+
+
+ASK = "/Users/x/.local/bin/hermes muster hook --card t_1 notification < /tmp/muster-question.txt"
+
+
+@pytest.mark.parametrize("command, asked", [
+    (ASK, True),
+    ("/opt/bin/muster hook notification < /tmp/q.txt", True),
+    ("muster hook --card t_1 notification", True),
+    ("muster hook notification 2>/dev/null < /tmp/q.txt", True),
+    ("cd /wt && muster hook --card t_1 notification <q.txt; echo asked", True),
+    ('git commit -m "hook notification"', False),
+    ('git commit -m "muster hook notification"', False),
+    ("rg hook | rg notification", False),
+    ("muster hook propose notification-design.md", False),
+    ("muster hook notifications", False),
+    ("ls", False),
+])
+def test_asked_by_shell_matches_only_the_ask_commands_shape(command, asked):
+    payload = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": command}}
+    assert claude.asked_by_shell("prompt", payload) is asked
+
+
+def test_asked_by_shell_is_only_a_tool_result_of_a_prompt_event():
+    payload = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": ASK}}
+    assert not claude.asked_by_shell("prompt", {**payload, "hook_event_name": "UserPromptSubmit"})
+    assert not claude.asked_by_shell("notification", payload)
+    assert not claude.asked_by_shell("prompt", {**payload, "tool_input": "x"})
+    assert not claude.ignore("prompt", payload)  # ignore is unchanged: the handlers check the kind first
+
+
+@pytest.mark.parametrize("event, raw, payload", [
+    ("notification", "Which file: hello.txt or greeting.md?\n", {"message": "Which file: hello.txt or greeting.md?"}),
+    ("notification", '{"message": "m", "notification_type": "idle_prompt"}', {"message": "m", "notification_type": "idle_prompt"}),
+    ("notification", "42", {"message": "42"}),
+    ("notification", "", {}),
+    ("prompt", "not json", {}),
+    ("prompt", '["a"]', {}),
+])
+def test_payload_reads_plain_text_as_a_notifications_message_only(event, raw, payload):
+    assert claude.payload(event, raw) == payload

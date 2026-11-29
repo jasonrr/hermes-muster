@@ -1343,3 +1343,18 @@ def test_standalone_a_logged_out_run_shows_under_blocked_in_decisions_list(stand
     [blocked] = json.loads(capsys.readouterr().out)["blocked"]
     assert blocked["reason"] == "The agent is blocked: auth: Login reached its time limit · Please run /login."
     assert ledger.load(config.settings["board"], card)["status"] == "ready"
+
+
+ASKED = f"/bin/muster hook --card {CARD} notification < /tmp/muster-question.txt"
+
+
+@pytest.mark.parametrize("kind, kept", [("codex", True), ("claude", False)])
+def test_an_ask_by_shell_keeps_its_wait_open_until_the_answer_is_typed(board, run1, monkeypatch, kind, kept):
+    core.save_json(run1 / "run.json", {**RUN, "launch": {"kind": kind}})
+    fire(monkeypatch, "notification", raw="Which file name?\n")  # plain text, as ask-the-human-plain.md asks
+    assert block_text(board, "t_wait1").startswith("Which file name?")
+    fire(monkeypatch, "prompt", hook_event_name="PostToolUse", tool_name="Bash", tool_input={"command": ASKED})
+    assert board["cards"]["t_wait1"] == ("blocked" if kept else "archived")  # a Claude run's tool results are not dropped
+    if kept:
+        fire(monkeypatch, "prompt", hook_event_name="UserPromptSubmit", prompt="Use hello.txt", session_id="s1")
+        assert board["cards"]["t_wait1"] == "archived"

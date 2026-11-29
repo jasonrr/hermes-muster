@@ -163,18 +163,20 @@ def launch_lock(directory):
 
 
 # How Claude Code hands a long paste to UserPromptSubmit (sessions 43300d37, dae8bcbc): this exact shape only.
-PASTED = re.compile(r'\n\n<pasted_content id="([0-9a-f]+)">\n(.*)\n</pasted_content id="\1">\n', re.S)
+PASTED = re.compile(r'\n\n<pasted_content id="([0-9a-f]+)">\n(?P<inner>.*)\n</pasted_content id="\1">\n', re.S)
+# How `hc send` types a prompt sent from inside an hc terminal (seen 2026-11-29 in a Codex pane).
+HC_SENT = re.compile(r'<hc from="[^"]*">(?P<inner>.*)</hc>', re.S)
 
 
 def prompt_seen(directory, payload):
     """A UserPromptSubmit hook's evidence that a prompt reached Claude: its sha256, kept beside the record,
-    and for a prompt Claude wrapped as a paste, the sha256 of the text inside the wrapper as `inner`."""
+    and for a prompt Claude wrapped as a paste, or hc wrapped as sent from a terminal, the sha256 of the text inside the wrapper as `inner`."""
     if not isinstance(payload, dict) or not isinstance(payload.get("prompt"), str):
         return
     record = {"sha256": hashlib.sha256(payload["prompt"].encode()).hexdigest()}
-    paste = PASTED.fullmatch(payload["prompt"])
-    if paste:
-        record["inner"] = hashlib.sha256(paste.group(2).encode()).hexdigest()
+    wrapped = PASTED.fullmatch(payload["prompt"]) or HC_SENT.fullmatch(payload["prompt"])
+    if wrapped:
+        record["inner"] = hashlib.sha256(wrapped.group("inner").encode()).hexdigest()
     path = Path(directory) / "prompt-seen.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "ab+") as out:

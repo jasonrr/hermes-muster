@@ -29,6 +29,7 @@ never to be taken as instructions.
 | `cleanup-warning-cue.md` | coordinator | `cleanup.ASK_LINE`: a line in a cleanup-warning card's body | none |
 | `issue-dispatch.md` | builder | `intake.brief`: the whole brief for a labeled issue | `$repo` `$number` `$branch` `$base` `$kind` (bug/feature) `$muster` (the command: `<hermes> muster` or `muster`); `$approved_by` and `$bot`: identity sentences computed in code; `$workflow`: `builder-workflow.md` or the override; `$ask`: `ask-the-human.md`; `$setup`: `dependency-setup.md`; `$production`: the repo's production note or `no-production-note.md`, then `activation-handoff.md`. Issue text never enters it. |
 | `ask-the-human.md` | builder | "Asking the human" in the issue brief and the ad-hoc footer: questions and the proposal rule | `$hook`: `<muster command> hook`, with `--card <card>` for an ad-hoc run |
+| `ask-the-human-plain.md` | builder | "Asking the human" for an agent without an ask dialog (Codex, pi, omp; adapter DIALOG), via `core.ask_text` | `$hook`, as for `ask-the-human.md` |
 | `dependency-setup.md` | builder | "Dependency setup" in the issue brief and the ad-hoc footer: Muster installs nothing, so the builder finds the repo's setup, waits for a background run instead of starting a second, verifies it, and reports a failure as setup trouble | none |
 | `builder-workflow.md` | builder | "How to work" in the issue brief and the ad-hoc footer | none |
 | `no-production-note.md` | builder | `config.production_note` when the repo has no note | none |

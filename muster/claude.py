@@ -1,4 +1,5 @@
 import json
+import re
 import shlex
 from pathlib import Path
 
@@ -95,6 +96,32 @@ def env(hook_cmd: list[str]) -> list[str]:
 def ignore(event: str, payload: dict) -> bool:
     """A session-end with reason 'clear' is not an end; the agent keeps working."""
     return event == "session-end" and payload.get("reason") == "clear"
+
+
+# The agent's own ask (ask-the-human-plain.md): `<muster> hook [--card <card>] notification`, then a redirect, a pipe, a
+# separator or the end. Not a word of it inside a quoted message, a search for it, or another hook command.
+ASKED_BY_SHELL = re.compile(r"\bmuster\s+hook(?:\s+--card\s+\S+)?\s+notification\s*(?:$|\d*[<>]|[|;&])")
+
+
+def payload(event: str, raw: str) -> dict:
+    """A hook's stdin: Claude Code's JSON object. For a notification, anything else is the agent's own question in
+    plain text (`$hook notification < <file>`, ask-the-human-plain.md), so it becomes the message claude.detail reads."""
+    try:
+        value = json.loads(raw or "{}")
+    except ValueError:
+        value = None
+    if isinstance(value, dict):
+        return value
+    return {"message": raw.strip()} if event == "notification" and raw.strip() else {}
+
+
+def asked_by_shell(event: str, payload: dict) -> bool:
+    """The tool result of the agent's own ask command: as a `prompt` it would close the wait card that command just
+    opened. The handlers drop it only for a kind whose adapter has DIALOG False: a Claude run never asks so."""
+    tool_input = payload.get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    return (event == "prompt" and payload.get("hook_event_name") in ("PostToolUse", "PostToolUseFailure")
+            and isinstance(command, str) and bool(ASKED_BY_SHELL.search(command)))
 
 
 def detail(payload: dict) -> str:

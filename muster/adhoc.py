@@ -213,7 +213,8 @@ def footer(run):
                                 base=run["base"], workflow=config.workflow_text(),
                                 production=config.production_note(run["repo"]),
                                 setup=config.prompt("dependency-setup"),
-                                ask=config.prompt("ask-the-human", hook=f"{config.muster_cli()} hook --card {run['card']}")) + "\n"
+                                ask=core.ask_text(core.kind_of(run.get("launch")),
+                                                  f"{config.muster_cli()} hook --card {run['card']}")) + "\n"
 
 
 def role_env(card):
@@ -636,14 +637,11 @@ def hook(args):
         core.prepare_env()
         return events.propose(card, args.url)
     try:
-        try:
-            payload = json.loads(sys.stdin.read() or "{}")
-        except ValueError:
-            payload = {}
-        if not isinstance(payload, dict):
-            payload = {}
+        payload = claude.payload(event, sys.stdin.read())
         if claude.ignore(event, payload):
             return 0  # /clear ends a session, but the agent keeps working in the same pane
+        if claude.asked_by_shell(event, payload) and not core.adapter(core.kind_of(runs.load(card).get("launch"))).DIALOG:
+            return 0  # the agent's own ask command finished: no answer, its wait card stays open
         progress.hooked(card, event, payload)  # the status message's evidence; never raises
         if event == "permission":  # before the gate and the outbox: it waits, and prints only a decision
             core.prepare_env()

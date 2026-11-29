@@ -91,14 +91,14 @@ def approved_by(repo, number, auto=None):
     return f"{s['approver_login']} approved issue {repo}#{number} for work by labeling it `{s['label']}`."
 
 
-def brief(repo, number, bug, base="main", auto=None):
+def brief(repo, number, bug, base="main", auto=None, kind="claude"):
     """What the pane agent reads first. Fixed text and numbers only: issue text never enters it."""
     s = config.settings
     bot = (f" `gh` and `git push` act as the login configured in `{core.gh_config_dir()}`." if s["gh_config_dir"] else "")
     return config.prompt("issue-dispatch", repo=repo, number=number, approved_by=approved_by(repo, number, auto),
                          bot=bot, branch=f"{s['branch_prefix']}{number}", base=base, kind="bug" if bug else "feature",
                          muster=config.muster_cli(), workflow=config.workflow_text(),
-                         ask=config.prompt("ask-the-human", hook=f"{config.muster_cli()} hook"),
+                         ask=core.ask_text(kind, f"{config.muster_cli()} hook"),
                          setup=config.prompt("dependency-setup"),
                          production=config.production_note(repo)) + "\n"
 
@@ -162,7 +162,7 @@ def intake_known(repo, number):
 def links(record, rec):
     return {"card": record["card"], "repo": record["repo"], "issue": record["issue"], "title": record["title"],
             "pane": rec["pane"], "workspace": rec["workspace"], "worktree": rec["path"], "base": rec["base"], "branch": rec["branch"],
-            "host": rec.get("host") or "herdr", "launch_dir": str(core.intake_dir() / record["card"])}
+            "host": rec.get("host") or "herdr", "agent_kind": core.kind_of(rec), "launch_dir": str(core.intake_dir() / record["card"])}
 
 
 def relaunch(record, directory, at):
@@ -183,7 +183,7 @@ def relaunch(record, directory, at):
                                        f"nothing to relaunch")
 
     def prepare(rec, git_dir):
-        text = brief(repo, number, record["bug"], rec["base"], record.get("auto"))  # no "auto" before #2
+        text = brief(repo, number, record["bug"], rec["base"], record.get("auto"), core.kind_of(rec))  # no "auto" before #2
         (git_dir / core.BRIEF_FILE).write_text(text)  # the audit copy of what the agent was told
         core.adapter(core.kind_of(rec)).write(core.hook_cmd(), rec["settings"])
         (git_dir / core.CARD_FILE).write_text(json.dumps(links(record, rec)))

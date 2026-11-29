@@ -111,7 +111,8 @@ def test_run_of_adhoc_run():
     (runs.run_dir("t_9") / "run.json").write_text(json.dumps(run))
     assert decisions.run_of("t_9") == {
         "repo": "acme/app", "branch": "muster/x", "base": "main", "worktree": "/wt", "pane": "p_1",
-        "title": "T", "evidence_dir": str(runs.run_dir("t_9")), "kind": "adhoc", "card": "t_9", "host": None}
+        "title": "T", "evidence_dir": str(runs.run_dir("t_9")), "kind": "adhoc", "card": "t_9", "host": None,
+        "agent_kind": "claude"}
 
 
 def show(monkeypatch, *bodies):
@@ -127,7 +128,8 @@ def test_run_of_issue_run_takes_the_newest_links_comment(monkeypatch):
          f"{core.LINKS_PREFIX} {json.dumps(new)}", "later chatter")
     assert decisions.run_of("t_5") == {
         "repo": "acme/app", "issue": 3, "branch": "muster/3", "base": "main", "worktree": "/wt",
-        "pane": "p_new", "title": "T", "evidence_dir": "/launch", "kind": "issue", "card": "t_5", "host": None}
+        "pane": "p_new", "title": "T", "evidence_dir": "/launch", "kind": "issue", "card": "t_5", "host": None,
+        "agent_kind": "claude"}
 
 
 def test_run_of_issue_run_without_branch_falls_back_to_the_prefix(monkeypatch):
@@ -1562,3 +1564,72 @@ def test_a_cards_documents_are_the_pinned_proposal_and_the_whole_review(world, t
     decisions.transition(build["id"], ("open",), "stale")
     assert decisions.recommend(rec_args(tmp_path, review="Short." + LINES)) == 0  # no summary: the card is the review
     assert shared.documents(decisions.load(capsys.readouterr().out.strip())) == []
+
+
+def typed_design(world, answer, agent_kind="codex"):
+    """An answered design request on a run of agent_kind. Not named design: tests/test_decisions.py:1187 has one.
+    decisions.create(kind, ledger, **fields) (decisions.py:65) saves the fields as given; run_of is the world
+    fixture's stub (line 248), so the run _type_design types into is world.run_dict: RUN's pane "p_1", no host (herdr,
+    hosts.of), and evidence_dir = world.evidence, where World.run's herdr agent prompt records the hook's evidence."""
+    req = decisions.create("design", "t_1", run={**world.run_dict, "agent_kind": agent_kind},
+                           proposal={"version": 2, "sha": "abc"}, review="r", summary=None, feedback="Use a list.",
+                           wait=None, actions=["approve", "send-back", "nothing"],
+                           choices=[["Approve v2", "Send back", "Do nothing"]],
+                           questions=[{"text": "t", "header": "Design", "multi": False, "options": []}])
+    return decisions.transition(req["id"], ("open",), "answered", answer=answer)[0]["id"]
+
+
+def retries(rid):
+    return [r for r in decisions.for_ledger("t_1", "design") if r.get("retry_of") == rid]
+
+
+def test_a_design_approval_is_typed_into_a_pane_without_an_ask_dialog(world):
+    rid = typed_design(world, {"action": "approve"})
+    decisions.execute(rid, "b1")
+    status, outcome = state(rid)
+    assert status == "done" and outcome.startswith("✅ Approved")
+    assert world.prompts == ["Approve: the human approved Proposal v2 abc."]
+    assert decisions.load(rid)["intent"]["typed"] is True
+    assert decisions.settle_design(decisions.load(rid)) is None
+
+
+@pytest.mark.parametrize("agent, why", [({"agent_status": "working"}, "busy"), (None, "gone")])
+def test_a_typed_verdict_to_a_busy_or_gone_agent_offers_a_retry(world, agent, why):
+    world.agent = agent
+    rid = typed_design(world, {"action": "send-back"})
+    decisions.execute(rid)
+    decisions.execute(rid)  # a second delivery of the same tap
+    status, outcome = state(rid)
+    assert status == "done" and outcome.startswith("⚠️ Needs attention\n")  # not terminal: the human can tap again
+    assert why in outcome and "a retry is available below" in outcome and outcome.endswith("The revisions were not sent.")
+    assert world.prompts == []
+    [retry] = retries(rid)  # offered once
+    assert retry["status"] == "open" and retry["proposal"] == {"version": 2, "sha": "abc"}
+    assert retry["run"]["agent_kind"] == "codex" and retry["feedback"] == "Use a list."
+    world.agent = {"agent_status": "idle"}  # the human taps again once the builder is free
+    decisions.transition(retry["id"], ("open",), "answered", answer={"action": "send-back"})
+    decisions.execute(retry["id"])
+    assert state(retry["id"])[0] == "done" and len(world.prompts) == 1
+
+
+def test_a_typed_verdict_for_a_replaced_version_is_not_sent(world, monkeypatch):
+    monkeypatch.setattr(events, "versions", lambda ledger: [1, 2, 3])
+    rid = typed_design(world, {"action": "approve"})
+    decisions.execute(rid)
+    assert state(rid) == ("failed", "Design v3 replaced v2 before the builder asked. Nothing was approved.")
+    assert world.prompts == [] and retries(rid) == []
+
+
+def test_a_claude_design_approval_still_waits_for_its_question(world):
+    rid = typed_design(world, {"action": "approve"}, agent_kind="claude")
+    decisions.execute(rid)
+    assert state(rid)[0] == "executing" and world.prompts == [] and "typed" not in decisions.load(rid)["intent"]
+
+
+def test_an_interrupted_typed_verdict_is_finished_by_recover_without_a_second_send(world):
+    rid = typed_design(world, {"action": "approve"})
+    decisions.transition(rid, ("answered",), "executing",
+                         intent={"reply": "Approve: the human approved Proposal v2 abc.", "action": "approve", "typed": True})
+    decisions.recover(decisions.load(rid))
+    decisions.recover(decisions.load(rid))
+    assert state(rid)[0] == "done" and world.prompts == ["Approve: the human approved Proposal v2 abc."]

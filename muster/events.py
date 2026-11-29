@@ -486,12 +486,7 @@ def hook(args):
     event = args.event
     payload = {}
     if event not in AGENT_RUN:  # run by the agent from its shell: stdin is no hook payload
-        try:
-            payload = json.loads(sys.stdin.read() or "{}")
-        except ValueError:
-            payload = {}
-        if not isinstance(payload, dict):
-            payload = {}
+        payload = claude.payload(event, sys.stdin.read())
     if claude.ignore(event, payload):
         return 0  # /clear ends a session, but the agent keeps working in the same pane
     core.prepare_env()
@@ -515,6 +510,8 @@ def hook(args):
             return 1
         return 0
     git_dir, link = found
+    if claude.asked_by_shell(event, payload) and not core.adapter(link.get("agent_kind") or "claude").DIALOG:
+        return 0  # the agent's own ask command finished: no answer, its wait card stays open
     progress.hooked(link.get("card"), event, payload)  # the status message's evidence; never raises
     if event == "stop":
         return 0  # fires at every turn end; an issue run has nothing else to do with it

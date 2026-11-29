@@ -143,3 +143,13 @@ def test_the_standalone_briefs_tell_the_agent_to_run_muster(standalone_home, mon
     for text in texts:
         assert "/bin/muster hook" in text
         assert "hermes muster" not in text
+
+@pytest.mark.parametrize("kind", ["codex", "pi", "omp"])
+def test_a_kind_without_an_ask_dialog_asks_by_hook_notification(kind):
+    issue = intake.brief("o/r", 1, False, kind=kind)
+    footer = adhoc.footer({"card": "t_1", "repo": "o/r", "branch": "feat/a", "base": "main", "launch": {"kind": kind}})
+    for text, hook in ((issue, f"{config.muster_cli()} hook"), (footer, f"{config.muster_cli()} hook --card t_1")):
+        assert f"`{hook} notification < /tmp/muster-question.txt`" in text and f"`{hook} propose <file>`" in text
+        assert '{"message"' not in text  # plain text in a file, no JSON
+        assert "AskUserQuestion" not in text
+    assert "AskUserQuestion" in intake.brief("o/r", 1, False)  # claude, the default, is unchanged
