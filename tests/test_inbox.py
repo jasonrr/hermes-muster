@@ -303,6 +303,25 @@ def test_an_approval_a_design_request_covers_is_hidden_and_refused(home, capsys)
     assert code == 2 and "design request" in err and decisions.load(rid)["status"] == "open"
 
 
+def test_a_covered_approval_is_left_out_and_the_other_questions_are_answered(home, capsys):
+    """Issue 95: Approval, then two more; the design request decides the Approval, the channel answers the rest."""
+    rid = approval()
+    qs = decisions.load(rid)["questions"]
+    decisions.update(rid, questions=qs + [{**qs[0], "header": "DB", "text": "Which cache?"},
+                                          {**qs[0], "header": "DB", "text": "Which queue?"}],
+                     choices=[["pg", "sqlite"]] * 3)
+    design = decisions.create("design", "t_1", proposal=PROPOSAL)["id"]
+    listed = {r["id"]: r for r in json.loads(run(capsys, "decisions", "list", "--json")[1])["requests"]}
+    item = listed[rid]
+    assert [q["text"] for q in item["questions"]] == ["Which cache?", "Which queue?"] and len(item["choices"]) == 2
+    assert design in item["note"]
+    assert run(capsys, "decisions", "answer", rid, "--choice", "pg", "--choice", "sqlite")[0] == 0
+    req = decisions.load(rid)
+    assert req["status"] == "open" and set(req["partial"]) == {"1", "2"}  # the Approval waits for the design request
+    assert [r["id"] for r in json.loads(run(capsys, "decisions", "list", "--json")[1])["requests"]] == [design]
+    assert run(capsys, "decisions", "answer", rid, "--choice", "pg", "--choice", "pg", "--choice", "pg")[0] == 2
+
+
 def test_a_malformed_design_key_or_corrupt_run_record_does_not_break_list(home, capsys):
     card("design:t_1:vx:abc", "done")
     card("design:short", "done")

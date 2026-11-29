@@ -1293,7 +1293,7 @@ def test_a_human_answer_in_between_stands_and_is_never_retargeted(world, answer,
     rid = design(answer)
     decisions.execute(rid)
     status, outcome = state(rid)
-    assert status == "failed" and outcome == ("You already answered the builder's question about design v2: Revise: drop "
+    assert status == "stale" and outcome == ("You already answered the builder's question about design v2: Revise: drop "
                                               "the queue. Nothing else was sent.")
     assert decisions.load(ask)["answer"] == {"Approve this design 0?": "Revise: drop the queue"}
     second = approval()  # the same version asked again: an ended decision is never moved onto it
@@ -1308,7 +1308,7 @@ def test_a_question_that_ended_before_the_tap_is_not_answered_again(world, endin
     rid = design({"action": "approve"})
     decisions.execute(rid)
     if ending == "done":  # answered in the pane: that answer stands
-        assert state(rid) == ("failed", "You already answered the builder's question about design v2: Answered in the "
+        assert state(rid) == ("stale", "You already answered the builder's question about design v2: Answered in the "
                                         "pane. Nothing else was sent.")
     else:  # abandoned unanswered: the tap waits for the builder to ask again
         assert state(rid)[0] == "executing"
@@ -1330,7 +1330,7 @@ def test_a_question_answered_between_scans_ends_an_early_tap_and_a_later_one_get
         decisions.recover(decisions.load(rid))
     else:
         assert settle(rid) is None
-    assert state(rid) == ("failed", "You already answered the builder's question about design v2: Request changes. "
+    assert state(rid) == ("stale", "You already answered the builder's question about design v2: Request changes. "
                                     "Nothing else was sent.")
     q2 = approval()  # the same version asked again
     settle(rid)
@@ -1385,7 +1385,7 @@ def test_recovery_acts_only_on_the_question_it_chose(world):
     q2 = approval()  # the same pin asked again
     decisions.recover(decisions.load(rid))
     status, outcome = state(rid)
-    assert status == "failed" and "You already answered this on the builder's question: Revise" in outcome
+    assert status == "stale" and "You already answered this on the builder's question: Revise" in outcome
     assert decisions.load(q2)["status"] == "open"
     assert decisions.load(q1)["answer"] == {"Approve this design 0?": "Revise; do not implement."}
 

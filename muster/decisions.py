@@ -507,8 +507,8 @@ def redact(text):
     return core.SECRET.sub("[redacted]", str(text))
 
 
-def fail(rid, why):
-    transition(rid, ("answered", "executing"), "failed", outcome=redact(" ".join(str(why).split()))[:500])
+def fail(rid, why, to="failed"):
+    transition(rid, ("answered", "executing"), to, outcome=redact(" ".join(str(why).split()))[:500])
 
 
 def execute(rid, boot=""):
@@ -657,7 +657,7 @@ def _answer_approval(req):
         given = approval_part(ended)
         if answered(ended) and given != intent["reply"]:  # the human answered first: that answer stands
             fail(rid, f"You already answered the builder's question about design v{pin['version']}: "
-                      f"{given or ended.get('outcome') or 'answered'}. Nothing else was sent.")
+                      f"{given or ended.get('outcome') or 'answered'}. Nothing else was sent.", "stale")  # superseded
             return
         if ended.get("created_at", 0) >= tapped and given != intent["reply"]:  # asked after the tap, ended without it
             fail(rid, f"Not delivered: the builder's question ended without it. {words(req)[1]}")
@@ -681,9 +681,12 @@ def _give(req, ask):
         if result in ("accepted", "completed"):
             return
         given = approval_part(ask)
-    if given != reply:  # another answer won, or the question ended without one: never retargeted
-        fail(rid, f"You already answered this on the builder's question: {given}. Nothing else was sent." if given
-             else f"Not delivered: the builder's question ended without it. {words(req)[1]}")
+    if given == reply:
+        return
+    if given:  # another answer won (superseded, nothing failed): never retargeted
+        fail(rid, f"You already answered this on the builder's question: {given}. Nothing else was sent.", "stale")
+    else:  # the question ended without one
+        fail(rid, f"Not delivered: the builder's question ended without it. {words(req)[1]}")
 
 
 def settle_design(req):
