@@ -189,8 +189,8 @@ def open_tab(workspace, path, label, env, title):
 
 
 def close_tab(pane):
-    if get(pane) is None:
-        return
+    """No "is it live" check first: a terminal whose agent exited is finished, not gone, and must still be removed;
+    end_step already counts one hc no longer knows as removed."""
     core.run(["sh", "-c", end_step(pane)])
 
 
