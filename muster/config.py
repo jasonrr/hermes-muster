@@ -36,6 +36,7 @@ DEFAULTS = {
     "role_prepare": [],  # ["owner/name=command"]: run once per worktree, inside the wall, before a role starts
     "role_prepare_domains": ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org"],  # all role_prepare may reach
     "reviewer_model": [],  # ["owner/name=model"]: the reviewer role's model for that repo; default sonnet
+    "model_tiers": [],  # ["sonnet=gpt-6.2-sol"]: what haiku, sonnet, opus mean for a role or pipeline on another kind
     "project_owner": "",  # "" → no GitHub Project move; else with project_number: `gh project view <number> --owner <owner>`
     "project_number": 0,
     "project_status_field": "Status",  # the single-select field set on launch
@@ -47,6 +48,7 @@ AUTO_LABEL = "automatic-approval"  # an auto_approvers entry's label when it nam
 AUTO_KEYS = {"login", "id", "label", "repos"}
 SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 KINDS = ("claude", "codex", "pi", "omp")  # one adapter module each, muster/<kind>.py (core.adapter)
+TIERS = ("haiku", "sonnet", "opus")  # the model names plans and the pipeline write: Claude Code's own (roles.tier)
 
 
 class ConfigError(Exception):
@@ -161,7 +163,7 @@ def require():
             raise ConfigError(f"muster: auto_approvers[{i}] {what}")
     if not isinstance(settings["srt_bin"], str) or not settings["srt_bin"].strip():
         raise ConfigError("muster: srt_bin must be a command name or path")
-    for key in ("sandbox_reads", "role_prepare", "role_prepare_domains", "reviewer_model"):
+    for key in ("sandbox_reads", "role_prepare", "role_prepare_domains", "reviewer_model", "model_tiers"):
         if not isinstance(settings[key], list) or not all(isinstance(v, str) and v.strip() for v in settings[key]):
             raise ConfigError(f"muster: {key} must be a list of non-empty strings")
     if not all(Path(p).expanduser().is_absolute() for p in settings["sandbox_reads"]):
@@ -174,6 +176,10 @@ def require():
         slug, eq, model = item.partition("=")
         if not eq or not SLUG.match(slug) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model.strip()):
             raise ConfigError(f"muster: reviewer_model entry {item!r} is not owner/name=model")
+    for item in settings["model_tiers"]:
+        name, eq, model = item.partition("=")
+        if not eq or name.strip() not in TIERS or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", model.strip()):
+            raise ConfigError(f"muster: model_tiers entry {item!r} is not tier=model (tier: {', '.join(TIERS)})")
     for domain in settings["role_prepare_domains"]:
         if not re.fullmatch(r"[A-Za-z0-9*][A-Za-z0-9.*-]*", domain):
             raise ConfigError(f"muster: role_prepare_domains entry {domain!r} is not a bare domain")

@@ -286,6 +286,11 @@ def test_topics_are_off_by_default():
     ("reviewer_model", ["o/r="], "reviewer_model"),
     ("reviewer_model", ["o/r=two words"], "reviewer_model"),
     ("reviewer_model", [7], "reviewer_model"),
+    ("model_tiers", ["sonnet"], "model_tiers"),
+    ("model_tiers", ["gpt=gpt-6"], "model_tiers"),
+    ("model_tiers", ["sonnet="], "model_tiers"),
+    ("model_tiers", ["sonnet=two words"], "model_tiers"),
+    ("model_tiers", [7], "model_tiers"),
 ])
 def test_require_rejects_bad_role_settings(key, value, match):
     config.settings.update(approver_login="me", repos=["o/a"], approver_id=7)
@@ -294,9 +299,16 @@ def test_require_rejects_bad_role_settings(key, value, match):
         config.require()
 
 
+def test_model_tiers_take_one_model_per_tier_name():
+    config.settings.update(approver_login="me", repos=["o/a"], approver_id=7,
+                           model_tiers=["sonnet=gpt-6.2-sol", "opus=gpt-6.2", "haiku=provider/small-1"])
+    config.require()
+
+
 def test_role_settings_are_in_the_plugin_schema():
     text = (Path(__file__).resolve().parent.parent / "plugin.yaml").read_text()
-    for key in ("srt_bin", "sandbox_reads", "role_prepare", "role_prepare_domains", "reviewer_model"):
+    for key in ("srt_bin", "sandbox_reads", "role_prepare", "role_prepare_domains", "reviewer_model",
+                "model_tiers"):
         assert f"\n  {key}: " in text
 
 

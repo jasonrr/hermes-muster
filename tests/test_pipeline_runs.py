@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 import muster.adhoc as adhoc
+import muster.config as config
 import muster.core as core
 import muster.hosts as hosts
 import muster.launcher as launcher
@@ -314,3 +315,21 @@ def test_git_reads_the_lenses_in_the_c_locale(monkeypatch, logged):
     assert pipeline.review_lenses(run) == "- care: be kind\n"
     [env] = seen
     assert env["LC_ALL"] == "C" and env["GIT_CONFIG_GLOBAL"] == "/dev/null" and env["GIT_CONFIG_NOSYSTEM"] == "1"
+
+
+def test_a_claude_pipeline_ignores_model_tiers(board, clone, srt, tmp_path, monkeypatch):
+    monkeypatch.setitem(config.settings, "model_tiers", ["haiku=gpt-small"])
+    run = launch(clone, tmp_path)
+    assert pipeline.load(run["card"])["sessions"][0]["model"] == "haiku"
+    assert run["launch"]["model"] == "haiku"
+
+
+def test_a_missing_tier_leaves_the_session_counter_alone(board, clone, srt, tmp_path, monkeypatch):
+    run = launch(clone, tmp_path)
+    run, state = runs.load(run["card"]), pipeline.load(run["card"])
+    run["launch"] = {**run["launch"], "kind": "codex"}  # as a codex run's record reads; model_tiers is empty
+    seq = state["seq"]
+    with launcher.launch_lock(runs.run_dir(run["card"])):
+        with pytest.raises(core.LaunchError, match=r"model_tiers.*sonnet"):
+            pipeline.start_session(run, state, "reviewer", "sonnet", "Review it.", out="/x/f.json")
+    assert state["seq"] == seq and len(state["sessions"]) == 1

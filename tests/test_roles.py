@@ -108,3 +108,15 @@ def test_prepare_command_is_per_repo_and_case_insensitive(monkeypatch):
     monkeypatch.setitem(config.settings, "role_prepare", ["O/R=uv sync --frozen", "o/other=npm ci"])
     assert roles.prepare_command("o/r") == "uv sync --frozen"
     assert roles.prepare_command("o/none") is None
+
+
+def test_a_tier_is_claudes_own_name_and_another_kinds_model_tiers_entry(monkeypatch):
+    monkeypatch.setitem(config.settings, "model_tiers", ["sonnet=gpt-6.2-sol", " opus = gpt-6.2 "])
+    assert roles.tier("claude", "sonnet") == "sonnet"  # identity: model_tiers is ignored for claude
+    assert roles.tier("claude", "haiku") == "haiku"
+    assert roles.tier("codex", "sonnet") == "gpt-6.2-sol"
+    assert roles.tier("codex", "opus") == "gpt-6.2"
+    assert roles.tier("codex", "gpt-x") == "gpt-x"  # not a tier name: as given
+    assert roles.tier("codex", "") == ""  # the harness's own default
+    with pytest.raises(core.LaunchError, match=r"model_tiers.*haiku"):
+        roles.tier("codex", "haiku")

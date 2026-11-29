@@ -13,9 +13,9 @@ import stat
 import time
 from pathlib import Path
 
-from . import adhoc, core, decisions, events, hosts, launcher, progress, publish, roles, runs, sandbox
+from . import adhoc, config, core, decisions, events, hosts, launcher, progress, publish, roles, runs, sandbox
 
-MODELS = ("haiku", "sonnet", "opus")
+MODELS = config.TIERS
 MAX_ROUNDS = 3
 TASK_STEPS = ("coder", "review")
 PLAN_STEPS = ("plan", "plan-review")
@@ -271,12 +271,14 @@ def new_state(tasks, design=None):
 def start_session(run, state, role, model, brief, out=None, label="run"):
     """A new session record, saved before anything starts, then launched. Returns the record."""
     card, directory = run["card"], runs.run_dir(run["card"])
+    kind = core.kind_of(run["launch"])
+    model = roles.tier(kind, model)  # first: a missing tier refuses before the counter or the sessions change
     state["seq"] += 1
     # Unique per live session: two sessions of one run share its workspace.
     name = launcher.agent_name("run", f"{run['repo'].split('/', 1)[1]}-{run['branch'].split('/', 1)[1]}-s{state['seq']}")
     rec = launcher.plan(card, run["repo"], run["clone"], run["branch"], run["base"], run["title"][:40], name, model,
                         directory / f"settings-{state['seq']}.json", label, adhoc.role_env(card),
-                        kind=core.kind_of(run["launch"]))
+                        kind=kind)
     rec.update(tools=list(roles.get(role)["tools"]), role=role, out=out, brief=brief)
     if run.get("worktree"):  # a later session reuses the run's checkout
         rec.update(path=run["worktree"], planned=run["worktree"], workspace=run.get("workspace"))

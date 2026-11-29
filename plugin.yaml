@@ -34,6 +34,7 @@ config_schema:
   role_prepare: {type: list, default: [], description: "owner/name=command, run once per worktree inside the wall before a role starts"}
   role_prepare_domains: {type: list, default: [pypi.org, files.pythonhosted.org, registry.npmjs.org], description: "The only domains role_prepare may reach"}
   reviewer_model: {type: list, default: [], description: "owner/name=model: the reviewer role's model for that repo; default sonnet"}
+  model_tiers: {type: list, default: [], description: "tier=model (sonnet=gpt-6.2-sol): the model a role or pipeline on an agent kind other than claude gets for haiku, sonnet or opus; a missing tier refuses the launch; ignored for claude"}
   project_owner: {type: str, default: "", description: "Optional GitHub Project (v2) owner; with project_number, its status moves on launch. Empty = off"}
   project_number: {type: int, default: 0, description: "That Project's number (gh project view <number> --owner <owner>); set both or neither"}
   project_status_field: {type: str, default: Status, description: Single-select field set on launch}

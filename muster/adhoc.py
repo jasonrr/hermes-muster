@@ -433,6 +433,14 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
     repo = match.group(1)
     configured = next((b for slug, (_, _, b) in config.repos().items() if slug.lower() == repo.lower()), None)
     base, why = launcher.base_of(clone, base or configured)
+    chosen = config.model_for(kind, model)
+    if role:  # every tier this run can reach, mapped now: a missing one refuses before any card or worktree
+        reach = {chosen}
+        if plan or design:  # branch fix and standby coder: sonnet; reviewers: reviewer_model; a planner's plan: any tier
+            reach |= {"sonnet", roles.reviewer_model(repo), *(t["model"] for t in tasks), *(config.TIERS if design else ())}
+        for each in reach:
+            roles.tier(kind, each)
+        chosen = roles.tier(kind, chosen)
     if design:  # the worktree is cut from the base: the planner would read the base's copy
         try:
             published = core.run(["git", "-C", str(clone), "show", f"origin/{base}:docs/decisions/{design_name}"])
@@ -450,7 +458,7 @@ def launch_run(clone, branch, title, brief, base=None, model=None, role=None, ve
     # Every input is checked before the card: the plan refuses a bad branch or agent name.
     name = launcher.agent_name("run", f"{repo.split('/', 1)[1]}-{branch.split('/', 1)[1]}")  # one branch, two repos
     rec = launcher.plan(None, repo, clone, branch, base, title[:40], name,
-                        config.model_for(kind, model), "", "run", launcher.pane_env(), kind=kind)
+                        chosen, "", "run", launcher.pane_env(), kind=kind)
     if why:
         launcher.note(rec, why)
     runs.runs_dir().mkdir(parents=True, exist_ok=True)
