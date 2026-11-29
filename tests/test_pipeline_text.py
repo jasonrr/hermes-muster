@@ -119,7 +119,17 @@ TASK = {"n": 1, "title": "T", "text": "## Task 1\n**T**"}
 
 def test_blocking_and_quoted():
     assert pipeline.blocking(F) == F[:1]
-    assert pipeline.quoted(F) == "> p1 a.py:1: S Scenario: C\n> p3 b.py: T Scenario: D"
+    assert pipeline.quoted(F) == "> p1 real a.py:1: S Scenario: C\n> p3 real b.py: T Scenario: D"
+
+
+def test_a_line_shows_the_verdict_after_the_severity():
+    f = {"severity": "p1", "verdict": "confirmed", "where": "muster/x.py:4", "summary": "S", "scenario": "C"}
+    assert pipeline.quoted([f]) == "> p1 confirmed muster/x.py:4: S Scenario: C"
+    assert pipeline.comment("T", [dict(f, verdict="plausible")]) == (
+        "T\n\n```text\np1 plausible muster/x.py:4: S Scenario: C\n```")
+    assert pipeline.quoted([dict(f, verdict="")]) == "> p1 muster/x.py:4: S Scenario: C"
+    bare = {k: v for k, v in f.items() if k != "verdict"}
+    assert pipeline.quoted([bare]) == "> p1 muster/x.py:4: S Scenario: C"
 
 
 def test_coder_brief():
@@ -158,7 +168,7 @@ def test_a_checklist_title_is_a_code_span_a_backtick_cannot_end():
 
 def test_comment():
     f = [dict(F[0], summary="uses `x` @bob")]
-    assert pipeline.comment("Title", f) == "Title\n\n```text\np1 a.py:1: uses 'x' @bob Scenario: C\n```"
+    assert pipeline.comment("Title", f) == "Title\n\n```text\np1 real a.py:1: uses 'x' @bob Scenario: C\n```"
     assert pipeline.comment("Title", []) == "Title\n\nNo findings."
 
 

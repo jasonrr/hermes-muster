@@ -229,7 +229,7 @@ def test_a_p2_finding_goes_back_to_a_coder(pipe):
     advance(pipe)
     s = state(pipe)
     assert s["step"] == "coder" and s["tasks"][0]["rounds"] == 1 and s["sessions"][0]["role"] == "coder"
-    assert "> p2 a.py:0: finding p2 Scenario: it breaks" in brief(pipe)
+    assert "> p2 real a.py:0: finding p2 Scenario: it breaks" in brief(pipe)
 
 
 def test_a_p3_only_review_ticks_the_task_and_starts_the_next(pipe):
@@ -480,7 +480,7 @@ def test_retry_after_the_round_limit_in_review_starts_a_coder_with_the_findings(
     advance(pipe)
     s = state(pipe)
     assert s["step"] == "coder" and s["sessions"][0]["role"] == "coder" and s["tasks"][0]["rounds"] == 3
-    assert "> p1 a.py:0: finding p1 Scenario: it breaks" in brief(pipe)
+    assert "> p1 real a.py:0: finding p1 Scenario: it breaks" in brief(pipe)
 
 
 def test_retry_in_review_without_findings_restarts_the_reviewer(pipe):

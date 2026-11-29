@@ -186,7 +186,8 @@ def blocking(findings):
 
 
 def _line(f):
-    return f"{f['severity']} {f['where']}: {f['summary']} Scenario: {f['scenario']}"
+    head = " ".join(part for part in (f["severity"], f.get("verdict", "")) if part)
+    return f"{head} {f['where']}: {f['summary']} Scenario: {f['scenario']}"
 
 
 def quoted(findings):

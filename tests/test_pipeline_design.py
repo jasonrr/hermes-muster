@@ -314,7 +314,7 @@ def test_a_p1_from_a_plan_reviewer_goes_back_to_a_planner(dz):
     reviewed(dz, ("p1",), ())
     s = state(dz)
     assert s["step"] == "plan" and s["plan_rounds"] == 1 and s["sessions"][0]["role"] == "planner"
-    assert "> p1 a.py:0: [ambiguity] finding p1 Scenario: it breaks" in brief(dz) and dz["commits"] == []
+    assert "> p1 real a.py:0: [ambiguity] finding p1 Scenario: it breaks" in brief(dz) and dz["commits"] == []
 
 
 def test_a_review_with_only_notes_commits_the_plan_and_starts_task_one(dz):
